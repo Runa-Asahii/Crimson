@@ -1,0 +1,34 @@
+const post=(type,value)=>parent.postMessage({type,value},'*')
+const assign=(a,b)=>{for(const [k,v] of Object.entries(b)){if(['__proto__','constructor','prototype'].includes(k))continue
+ if(v&&typeof v==='object'&&!Array.isArray(v))a[k]=assign(a[k]&&typeof a[k]==='object'?a[k]:{},v)
+ else a[k]=v}return a}
+window.BarRoute={
+ getVariablesJson:()=>JSON.stringify(state.vars||{}),
+ getChatMessagesJson:()=>JSON.stringify(state.chat||[]),
+ getVar:k=>String((state.vars||{})[k]??''),
+ setVar:(k,v)=>{const patch={[String(k)]:v};assign(state.vars,patch);post('vars',patch)},
+ insertOrAssignVariablesJson:raw=>{const v=JSON.parse(raw);assign(state.vars,v);post('vars',v)},
+ replaceVariablesJson:raw=>{state.vars=JSON.parse(raw);post('replace',state.vars)},
+ expandMacros:t=>String(t??'').replace(/\{\{(user|char|getvar::[^}]+)\}\}/gi,(_,k)=>{const lo=k.toLowerCase();return lo==='user'?(state.user??''):lo==='char'?(state.char??''):String((state.vars||{})[k.slice(8)]??'')}),
+ triggerSlash:t=>{post('slash',t);return ''},
+ sendMessage:t=>post('send',t),
+ setInput:t=>post('input',t),
+ toast:t=>post('toast',t),
+ reportHeight:n=>post('height',n)
+}
+addEventListener('message',e=>{if(e.source===parent&&e.data?.type==='context')Object.assign(state,e.data.value)})
+addEventListener('DOMContentLoaded',()=>{
+ let frame=0,lastH=0,grows=0
+ const measure=()=>{
+  const root=document.getElementById('br-root')||document.body
+  const h=Math.min(3200,Math.max(1,Math.ceil(Math.max(root.getBoundingClientRect().height,root.scrollHeight))))
+  if(h===lastH)return
+  if(h>lastH){grows++;if(grows>12)return}else{grows=0}
+  lastH=h
+  post('height',h)
+ }
+ const adjust=()=>{cancelAnimationFrame(frame);frame=requestAnimationFrame(measure)}
+ const target=document.getElementById('br-root')||document.body
+ new ResizeObserver(adjust).observe(target)
+ adjust()
+})

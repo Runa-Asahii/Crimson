@@ -1,0 +1,167 @@
+
+(function(){
+  if (window.__BR_SHIM_READY__) return;
+  window.__BR_SHIM_READY__ = true;
+  const br = window.BarRoute;
+  const listeners = Object.create(null);
+
+  function safeParse(s, fallback) {
+    try { return JSON.parse(s); } catch (_) { return fallback; }
+  }
+
+  function eventOn(name, cb) {
+    if (!name || typeof cb !== 'function') return;
+    (listeners[name] = listeners[name] || []).push(cb);
+    return { stop: function(){ eventRemoveListener(name, cb); } };
+  }
+  function eventOnce(name, cb) {
+    if (!name || typeof cb !== 'function') return;
+    const wrap = function() {
+      eventRemoveListener(name, wrap);
+      return cb.apply(this, arguments);
+    };
+    return eventOn(name, wrap);
+  }
+  function eventRemoveListener(name, cb) {
+    if (!listeners[name]) return;
+    listeners[name] = listeners[name].filter(function(f){ return f !== cb; });
+  }
+  function eventClearAll(name) {
+    if (name) delete listeners[name];
+    else Object.keys(listeners).forEach(function(k){ delete listeners[k]; });
+  }
+  async function eventEmit(name) {
+    const args = Array.prototype.slice.call(arguments, 1);
+    const list = (listeners[name] || []).slice();
+    for (let i = 0; i < list.length; i++) {
+      try { await list[i].apply(null, args); } catch (_) {}
+    }
+  }
+
+  function getVariables() {
+    return safeParse(br ? br.getVariablesJson() : '{}', {});
+  }
+  function insertOrAssignVariables(patch) {
+    if (br && patch && typeof patch === 'object') {
+      br.insertOrAssignVariablesJson(JSON.stringify(patch));
+    }
+    return getVariables();
+  }
+  function replaceVariables(next) {
+    if (br && next && typeof next === 'object') {
+      br.replaceVariablesJson(JSON.stringify(next));
+    }
+    return getVariables();
+  }
+  function updateVariablesWith(updater) {
+    const cur = getVariables();
+    if (typeof updater === 'function') {
+      const res = updater(cur);
+      return replaceVariables(res !== undefined ? res : cur);
+    }
+    return cur;
+  }
+  function getChatMessages(range) {
+    const all = safeParse(br ? br.getChatMessagesJson() : '[]', []);
+    if (range === undefined || range === null || range === '') return all;
+    if (typeof range === 'number') {
+      const idx = range < 0 ? all.length + range : range;
+      return idx >= 0 && idx < all.length ? [all[idx]] : [];
+    }
+    const str = String(range).trim();
+    if (/^-?\d+$/.test(str)) {
+      const n = parseInt(str, 10);
+      const idx = n < 0 ? all.length + n : n;
+      return idx >= 0 && idx < all.length ? [all[idx]] : [];
+    }
+    const m = /^(-?\d+)\s*-\s*(-?\d+)$/.exec(str);
+    if (m) {
+      let s = parseInt(m[1], 10);
+      let e = parseInt(m[2], 10);
+      if (s < 0) s = all.length + s;
+      if (e < 0) e = all.length + e;
+      const start = Math.max(0, Math.min(s, all.length));
+      const end = Math.min(all.length - 1, e);
+      return start <= end ? all.slice(start, end + 1) : [];
+    }
+    return all;
+  }
+  function getLastMessageId() {
+    const all = getChatMessages();
+    return Math.max(0, all.length - 1);
+  }
+  function substituteMacros(text) {
+    return br ? br.expandMacros(String(text == null ? '' : text)) : String(text == null ? '' : text);
+  }
+  async function triggerSlash(cmd) {
+    if (!br) return '';
+    return String(br.triggerSlash(String(cmd == null ? '' : cmd)) || '');
+  }
+
+  const helper = {
+    triggerSlash: triggerSlash,
+    triggerSlashWithResult: triggerSlash,
+    getVariables: getVariables,
+    insertOrAssignVariables: insertOrAssignVariables,
+    replaceVariables: replaceVariables,
+    updateVariablesWith: updateVariablesWith,
+    getChatMessages: getChatMessages,
+    getLastMessageId: getLastMessageId,
+    getCurrentMessageId: getLastMessageId,
+    substitudeMacros: substituteMacros,
+    substituteMacros: substituteMacros,
+    eventOn: eventOn,
+    eventOnce: eventOnce,
+    eventEmit: eventEmit,
+    eventRemoveListener: eventRemoveListener,
+    eventClearAll: eventClearAll,
+    getCharData: function() { return { name: state.char }; },
+    getUserName: function() { return state.user; }
+  };
+
+  window.TavernHelper = helper;
+  window.triggerSlash = triggerSlash;
+  window.getVariables = getVariables;
+  window.insertOrAssignVariables = insertOrAssignVariables;
+  window.replaceVariables = replaceVariables;
+  window.updateVariablesWith = updateVariablesWith;
+  window.getChatMessages = getChatMessages;
+  window.getLastMessageId = getLastMessageId;
+  window.getCurrentMessageId = getLastMessageId;
+  window.substitudeMacros = substituteMacros;
+  window.substituteMacros = substituteMacros;
+  window.eventOn = eventOn;
+  window.eventOnce = eventOnce;
+  window.eventEmit = eventEmit;
+  window.eventRemoveListener = eventRemoveListener;
+
+  window.SillyTavern = {
+    getContext: function() {
+      return {
+        name1: state.user,
+        name2: state.char,
+        chat: getChatMessages(),
+        chatMetadata: { variables: getVariables() },
+        substituteParams: substituteMacros,
+        executeSlashCommandsWithOptions: triggerSlash
+      };
+    }
+  };
+
+  window.toastr = {
+    info: function(m){ br && br.toast(String(m || '')); },
+    success: function(m){ br && br.toast(String(m || '')); },
+    warning: function(m){ br && br.toast(String(m || '')); },
+    error: function(m){ br && br.toast(String(m || '')); }
+  };
+
+  // 兼容通过 postMessage 向父框架通信的酒馆前端卡片
+  window.addEventListener('message', function(ev) {
+    const d = ev && ev.data;
+    if (!d || typeof d !== 'object') return;
+    if (typeof d.slash === 'string') triggerSlash(d.slash);
+    else if (d.type === 'triggerSlash' && typeof d.command === 'string') triggerSlash(d.command);
+    else if (d.type === 'send' && typeof d.text === 'string') br && br.sendMessage(d.text);
+    else if (d.type === 'setInput' && typeof d.text === 'string') br && br.setInput(d.text);
+  });
+})();

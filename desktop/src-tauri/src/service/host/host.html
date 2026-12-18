@@ -1,0 +1,317 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root { color-scheme: dark; --bg: #17181A; --surface: #1E1F24; --input: #23242A; --fg: #ECEEF2; --muted: #A6A8B2; --line: #353740; --accent: #EE7596; --btn-bg: #2D2630; --btn-line: #6B4457; --btn-fg: #F5E6EC; }
+html,body { background: transparent; color: var(--fg); margin: 0; padding: 12px; font: 13.5px/1.5 -apple-system,"Segoe UI","Microsoft YaHei UI",sans-serif; }
+* { box-sizing: border-box; max-width: 100%; }
+input,select,textarea,button { background: var(--input); color: var(--fg); border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; font-size: 13px; }
+button, .menu_button { cursor: pointer; background: var(--btn-bg); border-color: var(--btn-line); color: var(--btn-fg); padding: 6px 12px; display: inline-flex; align-items: center; gap: 6px; border-radius: 8px; }
+.inline-drawer { border: 1px solid var(--line); border-radius: 10px; background: var(--surface); margin-bottom: 10px; padding: 10px; }
+.inline-drawer-header { font-weight: 600; color: var(--accent); cursor: pointer; display: flex; justify-content: space-between; align-items: center; }
+.inline-drawer-content { margin-top: 8px; }
+</style>
+</head>
+<body>
+<div id="extensions_settings"></div>
+<div id="extensions_settings2"></div>
+<div id="chat" style="display:none"></div>
+<div id="send_form" style="display:none"><textarea id="send_textarea"></textarea></div>
+<script type="module">
+const send=(type,value)=>parent.postMessage({source:'ext',type,value},'*');
+function applyTheme(t){
+ if(!t)return;
+ const r=document.documentElement.style;
+ r.colorScheme=t.light?'light':'dark';
+ if(t.bg)r.setProperty('--bg',t.bg);
+ if(t.surface)r.setProperty('--surface',t.surface);
+ if(t.fg)r.setProperty('--fg',t.fg);
+ if(t.line)r.setProperty('--line',t.line);
+ if(t.primary)r.setProperty('--accent',t.primary);
+ if(t.light){
+  r.setProperty('--input','#ffffff');r.setProperty('--btn-bg','#f5eef2');r.setProperty('--btn-line',t.primary||'#BE185D');r.setProperty('--btn-fg',t.fg||'#25212c');
+ }else{
+  r.setProperty('--input','#23242A');r.setProperty('--btn-bg','#2D2630');r.setProperty('--btn-line','#6B4457');r.setProperty('--btn-fg','#F5E6EC');
+ }
+}
+let state=await new Promise(resolve=>{
+ const init=e=>{if(e.source===parent&&e.data?.type==='init'){removeEventListener('message',init);resolve(e.data.value)}}
+ addEventListener('message',init);send('init')
+});
+applyTheme(state.theme);
+const liveChat=Array.isArray(state.chat)?state.chat.slice():[];
+window.BrExtHost={
+ getAllSettingsJson:()=>state.settings,saveAllSettingsJson:v=>send('settings',v),
+ setExtensionPrompt:(key,value,position,depth,r)=>send('prompt',{key,value,position,depth,role:['SYSTEM','USER','ASSISTANT'][r]||'SYSTEM'}),
+ registerSlashCommand:name=>send('register',name),markExtensionLoaded:id=>send('loaded',id),
+ log:m=>{const msg=String(m||'');if(msg&&!msg.startsWith('✓'))send('warning',msg.slice(0,180))},
+ toast:msg=>send('toast',msg),getChatJson:()=>JSON.stringify(liveChat),getVarsJson:()=>JSON.stringify(state.vars||{}),
+ substituteParams:x=>String(x||'').replace(/\{\{user\}\}/gi,state.user||'').replace(/\{\{char\}\}/gi,state.char||'')
+};
+
+(function(){
+  const bridge = window.BrExtHost;
+  const listeners = Object.create(null);
+  const slashCallbacks = Object.create(null);
+  const pendingEvents = [];
+  let hostReady = false;
+  const eventTypes = {
+    APP_READY: 'app_ready',
+    EXTRAS_CONNECTED: 'extras_connected',
+    MESSAGE_SENT: 'message_sent',
+    MESSAGE_RECEIVED: 'message_received',
+    MESSAGE_EDITED: 'message_edited',
+    MESSAGE_DELETED: 'message_deleted',
+    MESSAGE_UPDATED: 'message_updated',
+    CHARACTER_MESSAGE_RENDERED: 'character_message_rendered',
+    USER_MESSAGE_RENDERED: 'user_message_rendered',
+    CHAT_CHANGED: 'chat_id_changed',
+    GENERATION_STARTED: 'generation_started',
+    GENERATION_ENDED: 'generation_ended',
+    GENERATE_BEFORE_COMBINE_PROMPTS: 'generate_before_combine_prompts',
+    GENERATE_AFTER_COMBINE_PROMPTS: 'generate_after_combine_prompts',
+    SETTINGS_UPDATED: 'settings_updated'
+  };
+
+  function normEvent(name) {
+    if (!name) return '';
+    return eventTypes[name] || String(name).toLowerCase();
+  }
+  function safeParse(s, fb) { try { return JSON.parse(s); } catch (_) { return fb; } }
+  const extensionSettings = safeParse(bridge ? bridge.getAllSettingsJson() : '{}', {});
+
+  const eventSource = {
+    on(name, cb) { const k = normEvent(name); if (!k || typeof cb !== 'function') return; (listeners[k] = listeners[k] || []).push(cb); },
+    once(name, cb) { const w = (...a) => { this.removeListener(name, w); cb(...a); }; this.on(name, w); },
+    removeListener(name, cb) { const k = normEvent(name); if (listeners[k]) listeners[k] = listeners[k].filter(f => f !== cb); },
+    async emit(name, ...args) {
+      const k = normEvent(name);
+      const list = (listeners[k] || []).slice();
+      for (const fn of list) { try { await fn(...args); } catch (e) { host.log('Event ' + k + ': ' + (e && e.message ? e.message : String(e))); } }
+    }
+  };
+
+  function promptText(p) {
+    if (typeof p === 'string') return p;
+    if (p && typeof p === 'object') return String(p.quietPrompt ?? p.prompt ?? p.text ?? '');
+    return '';
+  }
+
+  const host = {
+    chat: liveChat,
+    charName: state.char || '',
+    userName: state.user || '我',
+    extensionSettings,
+    eventSource,
+    eventTypes,
+    saveSettings() { try { bridge && bridge.saveAllSettingsJson(JSON.stringify(extensionSettings)); } catch (_) {} },
+    setExtensionPrompt(k, v, pos, depth, scanOrRole, maybeRole) {
+      const p = (pos === undefined || pos === null || Number.isNaN(Number(pos))) ? 1 : Number(pos);
+      const d = (depth === undefined || depth === null || Number.isNaN(Number(depth))) ? 4 : Number(depth);
+      const rawRole = (typeof scanOrRole === 'boolean') ? maybeRole : (maybeRole !== undefined ? maybeRole : scanOrRole);
+      const r = (rawRole === undefined || rawRole === null || Number.isNaN(Number(rawRole))) ? 0 : Number(rawRole);
+      bridge && bridge.setExtensionPrompt(String(k || ''), String(v || ''), p, d, r);
+    },
+    runSlash(name,args){return slashCallbacks[String(name||'').toLowerCase()]?.({},args)},
+    registerSlash(name, cb) { const k=String(name||'').replace(/^\//,'').toLowerCase(); if(!k)return; slashCallbacks[k] = cb; bridge && bridge.registerSlashCommand(k); },
+    markLoaded(id, name) { bridge && bridge.markExtensionLoaded(id); bridge && bridge.log('✓ 已加载扩展：' + name); },
+    log(m) { bridge && bridge.log(String(m || '')); },
+    toast(m) { bridge && bridge.toast(String(m || '')); },
+    getChat() { return liveChat; },
+    getVars() { return state.vars || {}; },
+    substituteParams(s) { return bridge ? bridge.substituteParams(String(s || '')) : String(s || ''); },
+    async markHostReady() {
+      hostReady = true;
+      await eventSource.emit('app_ready');
+      while (pendingEvents.length > 0) {
+        const next = pendingEvents.shift();
+        await eventSource.emit(next.name, next.data);
+      }
+    },
+    dispatchNativeEvent(name, payloadJson) {
+      const data = safeParse(payloadJson, {});
+      if (!hostReady) { pendingEvents.push({ name, data }); return; }
+      eventSource.emit(name, data);
+    }
+  };
+  Object.assign(host,{
+    send,
+    worlds: state.worlds || [],
+    request: (op, raw) => new Promise((resolve, reject) => {
+      const id = crypto.randomUUID();
+      const timer = setTimeout(() => { removeEventListener('message', result); reject(Error('timeout')); }, 120000);
+      const result = e => {
+        if (e.source === parent && e.data?.type === 'answer' && e.data.value?.id === id) {
+          clearTimeout(timer);
+          removeEventListener('message', result);
+          if (e.data.value.error) reject(Error(e.data.value.error));
+          else resolve(e.data.value.text || '');
+        }
+      };
+      addEventListener('message', result);
+      send('ask', { op, text: promptText(raw), id });
+    })
+  });
+  window.__ST_HOST__ = host;
+
+  const SlashCommand = { fromProps(props) { return props || {}; } };
+  const SlashCommandParser = {
+    addCommandObject(obj) {
+      if (!obj || !obj.name || typeof obj.callback !== 'function') return;
+      host.registerSlash(obj.name, obj.callback);
+      if (Array.isArray(obj.aliases)) obj.aliases.forEach(a => host.registerSlash(a, obj.callback));
+    }
+  };
+
+  window.SillyTavern = {
+    getContext() {
+      const vars = host.getVars();
+      return {
+        eventSource,
+        event_types: eventTypes,
+        extensionSettings,
+        powerUserSettings: {},
+        worldInfo: state.worlds || [],
+        saveSettingsDebounced: host.saveSettings,
+        setExtensionPrompt(k, v, pos = 1, depth = 4, scan = false, role = 0) {
+          host.setExtensionPrompt(k, v, pos, depth, scan, role);
+        },
+        substituteParams: host.substituteParams,
+        name1: host.userName,
+        name2: host.charName,
+        chatId: state.id || '',
+        chat: liveChat,
+        characters: host.charName ? [{ name: host.charName }] : [],
+        characterId: 0,
+        chatMetadata: { variables: vars },
+        chat_metadata: { variables: vars },
+        registerSlashCommand(name, cb) { host.registerSlash(name, cb); },
+        SlashCommand,
+        SlashCommandParser,
+        callGenericPopup: async (html) => { host.toast(String(html || '').replace(/<[^>]+>/g, ' ').trim()); return true; },
+        generateQuietPrompt: (p) => host.request('quiet', p),
+        generateRaw: (p) => host.request('raw', p),
+        saveChat: async () => host.send('save', liveChat),
+        addOneMessage: (msg) => { liveChat.push(msg); host.send('add', msg); }
+      };
+    }
+  };
+
+  window.toastr = {
+    info: m => host.toast(m),
+    success: m => host.toast(m),
+    warning: m => host.toast(m),
+    error: m => host.toast(m)
+  };
+
+  function wrap(els) {
+    const arr = Array.from(els || []).filter(Boolean);
+    const obj = Object.assign(arr, {
+      append(c) {
+        const nodes = typeof c === 'string' ? parseHtml(c) : (c instanceof Node ? [c] : Array.from(c || []));
+        arr.forEach((el, i) => nodes.forEach(n => el.appendChild(i === 0 ? n : n.cloneNode(true))));
+        return obj;
+      },
+      prepend(c) {
+        const nodes = typeof c === 'string' ? parseHtml(c) : (c instanceof Node ? [c] : Array.from(c || []));
+        arr.forEach(el => nodes.slice().reverse().forEach(n => el.insertBefore(n.cloneNode(true), el.firstChild)));
+        return obj;
+      },
+      html(v) { if (v === undefined) return arr[0] ? arr[0].innerHTML : ''; arr.forEach(el => el.innerHTML = String(v)); return obj; },
+      text(v) { if (v === undefined) return arr[0] ? arr[0].textContent : ''; arr.forEach(el => el.textContent = String(v)); return obj; },
+      val(v) { if (v === undefined) return arr[0] ? arr[0].value : ''; arr.forEach(el => el.value = v); return obj; },
+      prop(k, v) { if (v === undefined) return arr[0] ? arr[0][k] : undefined; arr.forEach(el => el[k] = v); return obj; },
+      attr(k, v) { if (v === undefined) return arr[0] ? arr[0].getAttribute(k) : undefined; arr.forEach(el => el.setAttribute(k, String(v))); return obj; },
+      on(ev, selOrFn, maybeFn) {
+        const fn = typeof selOrFn === 'function' ? selOrFn : maybeFn;
+        const sel = typeof selOrFn === 'string' ? selOrFn : null;
+        String(ev).split(/\s+/).forEach(e => {
+          arr.forEach(el => el.addEventListener(e, evt => {
+            if (!sel) fn && fn.call(el, evt);
+            else { const hit = evt.target && evt.target.closest && evt.target.closest(sel); if (hit) fn && fn.call(hit, evt); }
+          }));
+        });
+        return obj;
+      },
+      off() { return obj; },
+      click(fn) { return fn ? obj.on('click', fn) : (arr.forEach(e => e.click()), obj); },
+      change(fn) { return fn ? obj.on('change', fn) : (arr.forEach(e => e.dispatchEvent(new Event('change'))), obj); },
+      trigger(ev) { arr.forEach(e => e.dispatchEvent(new Event(ev, { bubbles: true }))); return obj; },
+      find(sel) { const found = []; arr.forEach(e => e.querySelectorAll && found.push(...e.querySelectorAll(sel))); return wrap(found); },
+      addClass(c) { arr.forEach(e => String(c).split(/\s+/).filter(Boolean).forEach(x => e.classList && e.classList.add(x))); return obj; },
+      removeClass(c) { arr.forEach(e => String(c).split(/\s+/).filter(Boolean).forEach(x => e.classList && e.classList.remove(x))); return obj; },
+      toggleClass(c, f) { arr.forEach(e => e.classList && e.classList.toggle(c, f)); return obj; },
+      hasClass(c) { return !!(arr[0] && arr[0].classList && arr[0].classList.contains(c)); },
+      show() { arr.forEach(e => { if (e.style) e.style.display = ''; }); return obj; },
+      hide() { arr.forEach(e => { if (e.style) e.style.display = 'none'; }); return obj; },
+      toggle() { arr.forEach(e => { if (e.style) e.style.display = e.style.display === 'none' ? '' : 'none'; }); return obj; },
+      css(k, v) { if (typeof k === 'object') arr.forEach(e => Object.assign(e.style, k)); else if (v !== undefined) arr.forEach(e => e.style[k] = v); return obj; },
+      empty() { arr.forEach(e => e.innerHTML = ''); return obj; },
+      remove() { arr.forEach(e => e.remove()); return obj; },
+      each(fn) { arr.forEach((e, i) => fn.call(e, i, e)); return obj; },
+      is(sel) { return !!(arr[0] && (sel === ':checked' ? arr[0].checked : arr[0].matches && arr[0].matches(sel))); },
+      closest(sel) { return wrap(arr.map(e => e.closest && e.closest(sel))); },
+      parent() { return wrap(arr.map(e => e.parentElement)); },
+      children() { const c = []; arr.forEach(e => c.push(...(e.children || []))); return wrap(c); }
+    });
+    return obj;
+  }
+  function parseHtml(str) {
+    const t = document.createElement('template');
+    t.innerHTML = str.trim();
+    return Array.from(t.content.childNodes);
+  }
+  function jQ(sel) {
+    if (typeof sel === 'function') {
+      if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', sel);
+      else setTimeout(sel, 0);
+      return wrap([document]);
+    }
+    if (!sel) return wrap([]);
+    if (typeof sel === 'string') {
+      if (sel.trim().startsWith('<')) return wrap(parseHtml(sel));
+      return wrap(document.querySelectorAll(sel));
+    }
+    if (sel instanceof Node || sel === window) return wrap([sel]);
+    if (Array.isArray(sel)) return wrap(sel);
+    return wrap([]);
+  }
+  jQ.get = async (url) => { const r = await fetch(url); return r.ok ? await r.text() : ''; };
+  jQ.getJSON = async (url) => { const r = await fetch(url); return r.ok ? await r.json() : {}; };
+  jQ.ajax = async (opts) => { const r = await fetch(opts.url, { method: opts.type || opts.method || 'GET', body: opts.data }); return r.ok ? await r.text() : ''; };
+  window.$ = jQ;
+  window.jQuery = jQ;
+
+  window.addEventListener('error', e => host.log('JS Error: ' + (e.message || 'unknown')));
+  window.addEventListener('unhandledrejection', e => host.log('Promise Error: ' + (e.reason && e.reason.message ? e.reason.message : String(e.reason || ''))));
+})();
+
+const host=window.__ST_HOST__;
+addEventListener('message',e=>{
+ if(e.source!==parent)return;
+ const {type,value}=e.data||{};
+ if(type==='context'){
+  Object.assign(state,value);
+  host.charName=value.char||'';
+  host.userName=value.user||'我';
+  if(Array.isArray(value.chat))liveChat.splice(0,liveChat.length,...value.chat);
+  if(value.theme)applyTheme(value.theme);
+  host.onContextChange?.();
+ }
+ if(type==='event')host.dispatchNativeEvent(String(value.name||'').toLowerCase(),JSON.stringify(value.payload||{}));
+ if(type==='slash')host.runSlash?.(value.name,value.args);
+});
+for(const info of state.extensions||[]){
+ try{
+  const base='/extensions/'+encodeURIComponent(info.id)+'/';
+  if(info.cssEntry){const link=document.createElement('link');link.rel='stylesheet';link.href=base+info.cssEntry;document.head.append(link)}
+  await import(base+info.jsEntry);
+  host.markLoaded(info.id,info.displayName||info.id);
+ }catch(err){
+  send('failed',info.id+': '+(err&&err.message?err.message:String(err)));
+ }
+}
+await host.markHostReady();send('ready');
+</script></body></html>

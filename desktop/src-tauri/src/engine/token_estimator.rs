@@ -1,0 +1,2 @@
+
+pub fn estimate(t:&str)->i64{static RX:std::sync::LazyLock<regex::Regex>=std::sync::LazyLock::new(||super::re(r"[A-Za-z]+|[0-9]+|\S"));RX.find_iter(t).map(|m|match m.as_str().chars().next().unwrap(){'0'..='9'=>(m.len()as f64/3.).ceil(),'a'..='z'|'A'..='Z'=>(m.len()as f64/3.8).ceil(),'\u{3400}'..='\u{9fff}'|'\u{3040}'..='\u{30ff}'|'\u{ac00}'..='\u{d7af}'=>1.35,'\u{3000}'..='\u{303f}'|'\u{ff01}'..='\u{ff60}'=>1.1,_=>1.}).sum::<f64>().ceil()as i64}

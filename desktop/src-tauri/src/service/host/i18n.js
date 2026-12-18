@@ -1,0 +1,1 @@
+export function t(s){ return s; } export function translate(s){ return s; } export default { t, translate };

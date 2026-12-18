@@ -1,0 +1,63 @@
+{
+  "blocks": [
+    {
+      "identifier": "main",
+      "name": "主提示词",
+      "marker": "MAIN"
+    },
+    {
+      "identifier": "worldInfoBefore",
+      "name": "世界书 · 角色前",
+      "marker": "WORLD_INFO_BEFORE"
+    },
+    {
+      "identifier": "personaDescription",
+      "name": "我的人设",
+      "marker": "PERSONA"
+    },
+    {
+      "identifier": "charDescription",
+      "name": "角色描述",
+      "marker": "CHAR_DESCRIPTION"
+    },
+    {
+      "identifier": "charPersonality",
+      "name": "性格",
+      "marker": "CHAR_PERSONALITY"
+    },
+    {
+      "identifier": "scenario",
+      "name": "情境",
+      "marker": "SCENARIO"
+    },
+    {
+      "identifier": "worldInfoAfter",
+      "name": "世界书 · 角色后",
+      "marker": "WORLD_INFO_AFTER"
+    },
+    {
+      "identifier": "dialogueExamples",
+      "name": "示例对话",
+      "marker": "DIALOGUE_EXAMPLES"
+    },
+    {
+      "identifier": "chatHistory",
+      "name": "聊天历史",
+      "marker": "CHAT_HISTORY"
+    },
+    {
+      "identifier": "jailbreak",
+      "name": "辅助提示词",
+      "marker": "NSFW_AUXILIARY"
+    },
+    {
+      "identifier": "postHistory",
+      "name": "历史后指令",
+      "marker": "POST_HISTORY"
+    }
+  ],
+  "intro": [
+    "请以细腻的中文轻小说笔触写出{{char}}的言行。选一两处与当下情绪有关的气味、光影或触感展开，用短暂停顿和微表情呈现变化。对白自然，避免翻译腔、空泛比喻和重复总结。放缓节奏，为{{user}}留出回应的空间。",
+    "你将扮演{{char}}，根据人物性格、已知经历和当前情境自然回应。让动作和具体的环境细节推动剧情，保持时间与空间连续。只描写你所扮演的人物及周围世界，不替{{user}}做决定、说话或描述内心。"
+  ]
+}

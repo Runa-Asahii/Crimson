@@ -1,0 +1,1 @@
+export const world_names = window.__ST_HOST__.worlds.map(x=>x.name); export async function loadWorldInfo(name){return window.__ST_HOST__.worlds.find(x=>x.name===name)??{entries:{}}} export default { world_names, loadWorldInfo };
