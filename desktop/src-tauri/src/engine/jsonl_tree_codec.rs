@@ -2,8 +2,8 @@ use crate::*;
 
 pub fn import(d:&mut V,card:&V,text:&str)->Result<V>{
  let mut lines=text.trim_start_matches('\u{feff}').lines().filter(|l|!l.trim().is_empty()).map(serde_json::from_str::<V>);
- let meta=lines.next().context("缺少对话")??;let id=uid();let mut parent=V::Null;
- let mut rows=vec![];if meta.get("mes").is_some(){rows.push(meta.clone())}
+ let first=lines.next().context("缺少对话")??;let headless=first.get("mes").is_some();let meta=if headless{json!({})}else{first.clone()};let id=uid();let mut parent=V::Null;
+ let mut rows=vec![];if headless{rows.push(first)}
  for x in lines{rows.push(x?)}
  for row in rows{let mut sw=list(&row["swipes"]).to_vec();if sw.is_empty(){sw.push(row["mes"].clone())}
  let active=num(&row["swipe_id"],0).clamp(0,sw.len()as i64-1)as usize;let mut next=V::Null;

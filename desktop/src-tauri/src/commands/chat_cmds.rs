@@ -5,6 +5,21 @@ pub fn save_vars(d:&mut V,id:&V,vars:&V)->Result<()>{
  let m=vars.as_object().context("无效变量")?;let rows=d["variables"].as_array_mut().context("变量")?;rows.retain(|v|v["chatId"]!=*id);
  for(k,val)in m{rows.push(json!({"chatId":id,"key":k,"value":val.as_str().map(str::to_owned).unwrap_or_else(||val.to_string())}))}Ok(())
 }
+pub fn merge_vars(d:&mut V,id:&V,before:&V,after:&V)->Result<()>{
+ let b=before.as_object().context("无效变量")?;
+ let a=after.as_object().context("无效变量")?;
+ let rows=d["variables"].as_array_mut().context("变量")?;
+ let mut removed=HashSet::new();
+ for k in b.keys(){if !a.contains_key(k){removed.insert(k.clone());}}
+ if !removed.is_empty(){rows.retain(|v|!(v["chatId"]==*id&&removed.contains(s(&v["key"]))));}
+ for(k,val)in a{
+  if b.get(k)==Some(val){continue}
+  let encoded=val.as_str().map(str::to_owned).unwrap_or_else(||val.to_string());
+  if let Some(row)=rows.iter_mut().find(|v|v["chatId"]==*id&&s(&v["key"])==k){row["value"]=json!(encoded);}
+  else{rows.push(json!({"chatId":id,"key":k,"value":encoded}));}
+ }
+ Ok(())
+}
 pub fn append(d:&mut V,c:&mut V,role:&str,text:&str,images:&V,extra:&V)->Result<V>{
  let card=find(d,"cards",&c["characterId"]);
  let pid=if !c["activePersonaId"].is_null(){&c["activePersonaId"]}else{&card["defaultPersonaId"]};
@@ -19,10 +34,10 @@ pub fn append(d:&mut V,c:&mut V,role:&str,text:&str,images:&V,extra:&V)->Result<
 }
 pub fn command(store:&db::Store,op:&str,v:&V)->Result<V>{
  let id=&v["id"];let text=s(&v["text"]);
- if op=="chat.render"{let d=store.data();let c=find(&d,"chats",id);let card=find(&d,"cards",v.get("card").unwrap_or(&c["characterId"]));let mut m=macros(&d,c);m.names.insert("char".into(),s(&card["name"]).into());
- let expanded=m.expand(text,false);let out=regex_engine::run(&d,card,match s(&v["role"]){"USER"=>"USER_INPUT","REASONING"=>"REASONING",_=>"AI_OUTPUT"},&expanded,num(&v["depth"],0),false,&mut m);
- let mut obj=regex_engine::split(&out);obj["parts"]=json!(frontend_extractor::extract(s(&obj["text"])));return Ok(obj)}
- if op=="chat.inspect"{let d=store.data();return Ok(assemble(&d,find(&d,"chats",id),&store.injections.lock())["inspection"].clone())}
+ if op=="chat.render"{return store.read(|d|{let c=find(d,"chats",id);let card=find(d,"cards",v.get("card").unwrap_or(&c["characterId"]));let mut m=macros(d,c);m.names.insert("char".into(),s(&card["name"]).into());
+ let expanded=m.expand(text,false);let out=regex_engine::run(d,card,match s(&v["role"]){"USER"=>"USER_INPUT","REASONING"=>"REASONING",_=>"AI_OUTPUT"},&expanded,num(&v["depth"],0),false,&mut m);
+ let mut obj=regex_engine::split(&out);obj["parts"]=json!(frontend_extractor::extract(s(&obj["text"])));Ok(obj)})}
+ if op=="chat.inspect"{return store.read(|d|Ok(assemble(d,find(d,"chats",id),&store.injections.lock())["inspection"].clone()))}
  if op=="chat.rag"{
   let d=store.data();let c=find(&d,"chats",id);let vc=&d["prefs"]["vectorConfig"];
   let h=chain(&d,c);
@@ -38,7 +53,7 @@ pub fn command(store:&db::Store,op:&str,v:&V)->Result<V>{
  let mut c=find(d,"chats",id).clone();
  if op=="chat.begin"||op=="chat.greeting"{
  let card=find(d,"cards",if op=="chat.begin"{id}else{&c["characterId"]}).clone();ensure!(card.is_object());
- let i=num(&v["index"],0)as usize;
+ let i=num(&v["index"],0).max(0) as usize;
  if op=="chat.begin"{c=fill("ChatSession",json!({"id":uid(),"characterId":card["id"],"activeConnectionId":card["defaultConnectionId"],"activePersonaId":card["defaultPersonaId"],"activePresetId":card["defaultPresetId"],"createdAt":now(),"updatedAt":now()}));if v["config"].is_object(){merge(&mut c,&v["config"])}}
  c["title"]=json!(card["greetingTitles"][i.to_string()].as_str().unwrap_or(s(&card["name"])));
  let prev=list(&d["nodes"]).iter().find(|x|x["chatId"]==c["id"]&&x["parentId"].is_null()&&num(&x["siblingOrder"],0)==i as i64&&x["deletedAt"].is_null()).cloned();
@@ -74,14 +89,38 @@ pub fn command(store:&db::Store,op:&str,v:&V)->Result<V>{
  "chat.branch"=>{let n=find(d,"nodes",&v["node"]);ensure!(n["chatId"]==*id);c["activeLeafNodeId"]=n["id"].clone();},
  "chat.bookmark"=>{db::put(d,"bookmarks",json!({"id":uid(),"chatId":id,"title":text,"leafNodeId":c["activeLeafNodeId"],"createdAt":now()}))?},
  "chat.remove"=>{let n=find(d,"nodes",&v["node"]).clone();ensure!(n["chatId"]==*id);
- let mut marked=HashSet::from([n["id"].clone()]);if b(&v["after"]){loop{let last=marked.len();for x in list(&d["nodes"]){if marked.contains(&x["parentId"]){marked.insert(x["id"].clone());}}if last==marked.len(){break}}marked.remove(&n["id"]);c["activeLeafNodeId"]=n["id"].clone()}
+ let mut marked=HashSet::from([n["id"].clone()]);
+ if b(&v["after"]){
+  let mut children:HashMap<String,Vec<V>>=HashMap::new();
+  for x in list(&d["nodes"]).iter().filter(|x|x["chatId"]==*id){
+   if let Some(pid)=x["parentId"].as_str(){children.entry(pid.to_owned()).or_default().push(x["id"].clone());}
+  }
+  let mut queue:Vec<V>=vec![n["id"].clone()];
+  while let Some(cur)=queue.pop(){
+   if let Some(cs)=cur.as_str().and_then(|k|children.get(k)){
+    for cid in cs{if marked.insert(cid.clone()){queue.push(cid.clone());}}
+   }
+  }
+  marked.remove(&n["id"]);c["activeLeafNodeId"]=n["id"].clone()
+ }
  let mut next_order=list(&d["nodes"]).iter().filter(|x|x["chatId"]==*id&&x["parentId"]==n["parentId"]).map(|x|num(&x["siblingOrder"],0)).max().unwrap_or(-1);
  let ts=now();
  for x in d["nodes"].as_array_mut().unwrap(){if marked.contains(&x["id"]){x["deletedAt"]=json!(ts)}else if !b(&v["after"])&&x["parentId"]==n["id"]{next_order+=1;x["parentId"]=n["parentId"].clone();x["siblingOrder"]=json!(next_order);x["updatedAt"]=json!(ts)}}
  if let Some(bms)=d["bookmarks"].as_array_mut(){bms.retain(|bm|!marked.contains(&bm["leafNodeId"]));}
  if c["activeLeafNodeId"]==n["id"]&&!b(&v["after"]){c["activeLeafNodeId"]=n["parentId"].clone()}},
  _=>bail!("未知操作")}}
- if (op=="chat.branch"&&b(&v["latest"]))||op=="chat.greeting"{let mut seen=HashSet::new();while seen.insert(c["activeLeafNodeId"].clone()){if let Some(next)=list(&d["nodes"]).iter().filter(|n|n["chatId"]==c["id"]&&n["deletedAt"].is_null()&&n["parentId"]==c["activeLeafNodeId"]).max_by_key(|n|num(&n["updatedAt"],0)){c["activeLeafNodeId"]=next["id"].clone()}else{break}}}
+ if (op=="chat.branch"&&b(&v["latest"]))||op=="chat.greeting"{
+  let mut children:HashMap<String,Vec<(V,i64)>>=HashMap::new();
+  for n in list(&d["nodes"]).iter().filter(|n|n["chatId"]==c["id"]&&n["deletedAt"].is_null()){
+   if let Some(pid)=n["parentId"].as_str(){children.entry(pid.to_owned()).or_default().push((n["id"].clone(),num(&n["updatedAt"],0)));}
+  }
+  let mut seen=HashSet::new();
+  while seen.insert(c["activeLeafNodeId"].clone()){
+   if let Some(next)=c["activeLeafNodeId"].as_str().and_then(|k|children.get(k)).and_then(|cs|cs.iter().max_by_key(|(_,ts)|*ts)){
+    c["activeLeafNodeId"]=next.0.clone()
+   }else{break}
+  }
+ }
  c["updatedAt"]=json!(now());db::put(d,"chats",c.clone())?;Ok(c["id"].clone())
  })
 }

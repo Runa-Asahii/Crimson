@@ -322,14 +322,28 @@ object PngCardCodec {
     }
 }
 
+private val WIN_RESERVED_NAMES = setOf(
+    "CON", "PRN", "AUX", "NUL",
+    "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+    "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+)
+
 fun safeEntry(name: String): String {
     require(
         name.isNotEmpty() &&
-            '\u0000' !in name &&
+            name.length < 1024 &&
             !name.startsWith("/") &&
             ':' !in name &&
             '\\' !in name &&
-            name.split('/').none { it == ".." || it == "." || it.isEmpty() }
+            name.none { it.code < 0x20 || it.code == 0x7f || it in "*?\"<>|" } &&
+            name.split('/').none { seg ->
+                seg.isEmpty() ||
+                    seg == "." ||
+                    seg == ".." ||
+                    seg.endsWith('.') ||
+                    seg.endsWith(' ') ||
+                    seg.substringBefore('.').uppercase() in WIN_RESERVED_NAMES
+            }
     ) { "非法归档路径: $name" }
     return name
 }
@@ -406,7 +420,14 @@ object CharxCodec {
         val root = CardCodec.export(b)
         val d = root.mapAt("data")
         val files = b.files.filterKeys { it != "card.json" }.toMutableMap()
-        val assets = d.listAt("assets").mapNotNull { it as? JsonObject }.toMutableList()
+        val assets =
+            d.listAt("assets")
+                .mapNotNull { it as? JsonObject }
+                .filterNot {
+                    val u = it.str("uri").lowercase()
+                    u.startsWith("embeded://") || u.startsWith("embedded://")
+                }
+                .toMutableList()
         fun add(path: String, type: String, name: String, ext: String, bytes: ByteArray) {
             val safePath = safeEntry(path)
             files[safePath] = bytes
@@ -419,7 +440,7 @@ object CharxCodec {
                 }
             }
         }
-        b.card.assets.forEach { a ->
+        b.card.assets.forEachIndexed { idx, a ->
             val normLocal = a.localPath.replace('\\', '/')
             val relPart =
                 when {
@@ -429,14 +450,14 @@ object CharxCodec {
                         val safeType = a.type.replace(Regex("""[^a-zA-Z0-9_-]"""), "_").ifBlank { "x_custom" }
                         val safeName = a.name.replace(Regex("""[^a-zA-Z0-9_-]"""), "_").ifBlank { "asset" }
                         val safeExt = a.ext.replace(Regex("""[^a-zA-Z0-9]"""), "").ifBlank { "png" }
-                        "$safeType/$safeName.$safeExt"
+                        "$safeType/${idx}_$safeName.$safeExt"
                     }
                 }
             val path = "assets/${relPart.trimStart('/')}"
             val payload =
                 b.files[path]
                     ?: File(a.localPath).takeIf { it.isFile }?.let { runCatching { it.readBytes() }.getOrNull() }
-                    ?: return@forEach
+                    ?: return@forEachIndexed
             add(path, a.type, a.name, a.ext, payload)
         }
         if (

@@ -68,10 +68,116 @@ import kotlinx.serialization.json.put
 private const val VIRTUAL_HOST = "barroute.local"
 private const val VIRTUAL_ORIGIN = "https://$VIRTUAL_HOST/"
 
-private val headOpenRe = Regex("""(?i)<head\b[^>]*>""")
-private val htmlOpenRe = Regex("""(?i)<html\b[^>]*>""")
-private val headCloseRe = Regex("""(?i)</head\s*>""")
-private val bodyCloseRe = Regex("""(?i)</body\s*>""")
+private val skipContainerTagNames =
+    setOf("script", "style", "title", "textarea", "xmp", "noscript", "iframe", "template", "svg", "math")
+private val rawSkipTagNames =
+    setOf("script", "style", "title", "textarea", "xmp", "noscript", "iframe")
+private val selfCloseOkTagNames = setOf("svg", "math")
+private val tagHeaderRe = Regex("""^<(/?)([a-zA-Z][a-zA-Z0-9-]*)(?=[\s/>])""")
+private val selfCloseRe = Regex("""/\s*>$""")
+
+private fun scanTagEnd(html: String, start: Int): Int {
+    var i = start + 1
+    var quote = '\u0000'
+    var sawEq = false
+    while (i < html.length) {
+        val ch = html[i]
+        if (quote != '\u0000') {
+            if (ch == quote) quote = '\u0000'
+        } else if (sawEq && (ch == '"' || ch == '\'')) {
+            quote = ch
+            sawEq = false
+        } else if (ch == '=') {
+            sawEq = true
+        } else if (ch == '>') {
+            return i + 1
+        } else if (!ch.isWhitespace()) {
+            sawEq = false
+        }
+        i++
+    }
+    return -1
+}
+
+private fun skipContainer(html: String, name: String, from: Int): Int {
+    if (name in rawSkipTagNames) {
+        val closeRe = Regex("""(?i)</${Regex.escape(name)}\s*>""")
+        val cm = closeRe.find(html, from)
+        return if (cm != null) cm.range.last + 1 else html.length
+    }
+    var i = from
+    var depth = 1
+    while (i < html.length) {
+        val lt = html.indexOf('<', i)
+        if (lt < 0) return html.length
+        if (html.startsWith("<!--", lt)) {
+            val end = html.indexOf("-->", lt + 4)
+            i = if (end < 0) html.length else end + 3
+            continue
+        }
+        if (html.startsWith("<!", lt) || html.startsWith("<?", lt)) {
+            val end = html.indexOf('>', lt + 2)
+            i = if (end < 0) html.length else end + 1
+            continue
+        }
+        val m = tagHeaderRe.find(html.substring(lt, minOf(html.length, lt + 256)))
+        if (m == null) { i = lt + 1; continue }
+        val end = scanTagEnd(html, lt)
+        if (end < 0) return html.length
+        val isClose = m.groupValues[1] == "/"
+        val innerName = m.groupValues[2].lowercase()
+        val rawTag = html.substring(lt, end)
+        if (innerName == name) {
+            if (isClose) {
+                if (--depth == 0) return end
+            } else {
+                val selfClose = name in selfCloseOkTagNames && selfCloseRe.containsMatchIn(rawTag)
+                if (!selfClose) depth++
+            }
+        } else if (!isClose && innerName in rawSkipTagNames) {
+            val closeRe = Regex("""(?i)</${Regex.escape(innerName)}\s*>""")
+            val cm = closeRe.find(html, end)
+            i = if (cm != null) cm.range.last + 1 else html.length
+            continue
+        }
+        i = end
+    }
+    return html.length
+}
+
+internal fun findRealTag(html: String, target: String, closing: Boolean = false): IntRange? {
+    var i = 0
+    while (i < html.length) {
+        val lt = html.indexOf('<', i)
+        if (lt < 0) return null
+        if (html.startsWith("<!--", lt)) {
+            val end = html.indexOf("-->", lt + 4)
+            i = if (end < 0) html.length else end + 3
+            continue
+        }
+        if (html.startsWith("<!", lt) || html.startsWith("<?", lt)) {
+            val end = html.indexOf('>', lt + 2)
+            i = if (end < 0) html.length else end + 1
+            continue
+        }
+        val m = tagHeaderRe.find(html.substring(lt, minOf(html.length, lt + 256)))
+        if (m == null) { i = lt + 1; continue }
+        val end = scanTagEnd(html, lt)
+        if (end < 0) return null
+        val isClose = m.groupValues[1] == "/"
+        val name = m.groupValues[2].lowercase()
+        val rawTag = html.substring(lt, end)
+        if (target == "head" && !closing && !isClose && name == "body") return null
+        if (name == target && isClose == closing) return lt until end
+        val selfClose = name in selfCloseOkTagNames && selfCloseRe.containsMatchIn(rawTag)
+        if (!isClose && name in skipContainerTagNames && !selfClose) {
+            i = skipContainer(html, name, end)
+            continue
+        }
+        i = end
+    }
+    return null
+}
 
 private fun jsonForInlineScript(value: String): String =
     JsonPrimitive(value).toString().replace("</", "<\\/")
@@ -94,58 +200,67 @@ class BarRouteBridge(
     private val height: (Int) -> Unit,
 ) {
     private val main = Handler(Looper.getMainLooper())
+    @Volatile private var destroyed = false
 
     fun destroy() {
+        destroyed = true
         main.removeCallbacksAndMessages(null)
+    }
+
+    private fun postMain(block: () -> Unit) {
+        if (!destroyed) main.post { if (!destroyed) block() }
     }
 
     @JavascriptInterface
     fun sendMessage(text: String) {
-        if (text.isNotBlank()) main.post { send(text) }
+        if (text.isNotBlank()) postMain { send(text) }
     }
 
     @JavascriptInterface
     fun setInput(text: String) {
-        main.post { input(text) }
+        postMain { input(text) }
     }
 
-    @JavascriptInterface fun getVar(key: String): String = readVar(key)
+    @JavascriptInterface fun getVar(key: String): String = if (destroyed) "" else readVar(key)
 
     @JavascriptInterface
     fun setVar(key: String, value: String) {
+        if (destroyed) return
         // 先同步更新本地乐观缓存，再切主线程落库，确保紧接着调用 getVar/getVariables 立即读到新值
         writeVarSync(key, value)
-        main.post { persistVarMain(key, value) }
+        postMain { persistVarMain(key, value) }
     }
 
-    @JavascriptInterface fun getVariablesJson(): String = readAllVarsJson()
+    @JavascriptInterface fun getVariablesJson(): String = if (destroyed) "{}" else readAllVarsJson()
 
     @JavascriptInterface
     fun insertOrAssignVariablesJson(patchJson: String) {
+        if (destroyed) return
         val merged = mergeVarsSync(patchJson) ?: return
-        main.post { persistMergedVarsMain(merged) }
+        postMain { persistMergedVarsMain(merged) }
     }
 
     @JavascriptInterface
     fun replaceVariablesJson(fullJson: String) {
+        if (destroyed) return
         val next = replaceVarsSync(fullJson) ?: return
-        main.post { persistReplacedVarsMain(next) }
+        postMain { persistReplacedVarsMain(next) }
     }
 
-    @JavascriptInterface fun getChatMessagesJson(): String = readChatMessagesJson()
+    @JavascriptInterface fun getChatMessagesJson(): String = if (destroyed) "[]" else readChatMessagesJson()
 
-    @JavascriptInterface fun expandMacros(text: String): String = expandMacroText(text)
+    @JavascriptInterface fun expandMacros(text: String): String = if (destroyed) text else expandMacroText(text)
 
-    @JavascriptInterface fun triggerSlash(cmd: String): String = runSlash(cmd)
+    @JavascriptInterface fun triggerSlash(cmd: String): String = if (destroyed) "" else runSlash(cmd)
 
     @JavascriptInterface
     fun toast(msg: String) {
-        if (msg.isNotBlank()) main.post { notifyToast(msg.take(220)) }
+        if (msg.isNotBlank()) postMain { notifyToast(msg.take(220)) }
     }
 
     @JavascriptInterface
     fun reportHeight(px: Int) {
-        main.post { height(px.coerceIn(0, 3200)) }
+        postMain { height(px.coerceIn(0, 3200)) }
     }
 }
 
@@ -407,6 +522,13 @@ private fun buildMeasureScript(): String =
 </script>
 """.trimIndent()
 
+internal fun frontendCsp(allowExternalCdn: Boolean): String =
+    if (allowExternalCdn) {
+        "default-src 'none'; img-src 'self' https: data: blob:; style-src 'self' https: 'unsafe-inline' data:; script-src 'self' https: 'unsafe-inline' 'unsafe-eval' blob:; font-src 'self' https: data:; media-src 'self' https: data: blob:; connect-src 'self' data: blob:; form-action 'none'; base-uri 'self'; frame-src 'none'"
+    } else {
+        "default-src 'self' data: blob:; style-src 'self' 'unsafe-inline' data:; script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' data: blob:; connect-src 'self' data: blob:; form-action 'none'; base-uri 'self'; frame-src 'none'"
+    }
+
 private fun buildFrontendDocument(
     html: String,
     isFullDocument: Boolean,
@@ -416,12 +538,7 @@ private fun buildFrontendDocument(
     allowExternalCdn: Boolean,
     includeAutoHeight: Boolean,
 ): String {
-    val csp =
-        if (allowExternalCdn) {
-            "default-src 'self' https: data: blob: 'unsafe-inline' 'unsafe-eval'; img-src 'self' https: data: blob:; style-src 'self' https: 'unsafe-inline'; script-src 'self' https: 'unsafe-inline' 'unsafe-eval'; font-src 'self' https: data:;"
-        } else {
-            "default-src 'self' data: blob:; style-src 'self' 'unsafe-inline' data:; script-src 'self' 'unsafe-inline' 'unsafe-eval'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; form-action 'none'; base-uri 'self'; frame-src 'none'"
-        }
+    val csp = frontendCsp(allowExternalCdn)
     val shim = buildTavernShimScript(charName, userName)
     val measure = if (includeAutoHeight) buildMeasureScript() else ""
     val headInject =
@@ -433,29 +550,29 @@ private fun buildFrontendDocument(
         """.trimIndent()
 
     if (isFullDocument) {
-        fun replaceFirstHit(src: String, re: Regex, transform: (MatchResult) -> String): String {
-            val m = re.find(src) ?: return src
+        fun replaceTag(src: String, target: String, closing: Boolean, transform: (String) -> String): String {
+            val range = findRealTag(src, target, closing) ?: return src
             return buildString(src.length + 256) {
-                append(src, 0, m.range.first)
-                append(transform(m))
-                append(src, m.range.last + 1, src.length)
+                append(src, 0, range.first)
+                append(transform(src.substring(range)))
+                append(src, range.last + 1, src.length)
             }
         }
-        // 完整 HTML 文档（重前端）：无损保留原文档的 <head>/<style>/<body>，仅注入兼容桥与高度探测
+        // 完整 HTML 文档（重前端）：跳过注释与原始文本块，无损保留原文档结构，确保 CSP meta 必生效
         val withHead =
             when {
-                headOpenRe.containsMatchIn(html) ->
-                    replaceFirstHit(html, headOpenRe) { "${it.value}\n$headInject\n" }
-                htmlOpenRe.containsMatchIn(html) ->
-                    replaceFirstHit(html, htmlOpenRe) { "${it.value}\n<head>$headInject</head>\n" }
-                else -> "$headInject\n$html"
+                findRealTag(html, "head", false) != null ->
+                    replaceTag(html, "head", false) { "$it\n$headInject\n" }
+                findRealTag(html, "html", false) != null ->
+                    replaceTag(html, "html", false) { "$it\n<head>$headInject</head>\n" }
+                else -> "<!doctype html><html><head>$headInject</head><body>$html</body></html>"
             }
         val baseGuardStyle =
             "<style>html,body{max-width:100vw;overflow-x:hidden;${if (includeAutoHeight) "height:auto !important;min-height:0 !important;" else ""}}</style>"
-        val withStyle = replaceFirstHit(withHead, headCloseRe) { "$baseGuardStyle\n${it.value}" }
+        val withStyle = replaceTag(withHead, "head", true) { "$baseGuardStyle\n$it" }
         return if (measure.isBlank()) withStyle
-        else if (bodyCloseRe.containsMatchIn(withStyle))
-            replaceFirstHit(withStyle, bodyCloseRe) { "$measure\n${it.value}" }
+        else if (findRealTag(withStyle, "body", true) != null)
+            replaceTag(withStyle, "body", true) { "$measure\n$it" }
         else "$withStyle\n$measure"
     }
 
@@ -734,11 +851,17 @@ private fun Ui.EmbeddedFrontendWebView(
     fun currentVarsMap(): Map<String, String> = varCache.snapshot(repoVarsMap())
 
     key(document, chatId, allowCdn) {
-        var bridgeRef: BarRouteBridge? = remember { null }
+        val bridgeHolder = remember { arrayOfNulls<BarRouteBridge>(1) }
         AndroidView(
             modifier = modifier,
             factory = { ctx ->
                 WebView(ctx).apply {
+                    val lastUserTapMs = java.util.concurrent.atomic.AtomicLong(0L)
+                    val lastActionMs = java.util.concurrent.atomic.AtomicLong(0L)
+                    setOnTouchListener { _, _ ->
+                        lastUserTapMs.set(android.os.SystemClock.elapsedRealtime())
+                        false
+                    }
                     setBackgroundColor(android.graphics.Color.TRANSPARENT)
                     settings.apply {
                         allowFileAccess = false
@@ -771,11 +894,27 @@ private fun Ui.EmbeddedFrontendWebView(
                                 val url = request.url
                                 val scheme = url.scheme?.lowercase().orEmpty()
                                 if (scheme == "data" || scheme == "blob") return null
-                                if (url.host.equals(VIRTUAL_HOST, ignoreCase = true)) {
+                                if (scheme == "https" && url.host.equals(VIRTUAL_HOST, ignoreCase = true)) {
                                     val path = url.path.orEmpty().removePrefix("/")
-                                    if (path == "avatar" && card?.avatarPath != null) {
-                                        val f = File(card.avatarPath!!)
-                                        if (f.isFile) {
+                                    if (path == "__card__") {
+                                        return WebResourceResponse(
+                                            "text/html",
+                                            "UTF-8",
+                                            200,
+                                            "OK",
+                                            mapOf(
+                                                "Content-Security-Policy" to frontendCsp(allowCdn),
+                                                "X-Content-Type-Options" to "nosniff",
+                                                "Cache-Control" to "no-store",
+                                            ),
+                                            ByteArrayInputStream(document.toByteArray(Charsets.UTF_8)),
+                                        )
+                                    }
+                                    val ap = card?.avatarPath
+                                    if (path == "avatar" && !ap.isNullOrBlank()) {
+                                        val base = repo.root.canonicalFile
+                                        val f = File(ap).canonicalFile
+                                        if (f.isFile && f.toPath().startsWith(base.toPath())) {
                                             return WebResourceResponse(
                                                 mimeForExt(f.name),
                                                 null,
@@ -810,7 +949,7 @@ private fun Ui.EmbeddedFrontendWebView(
                                 if (
                                     allowCdn &&
                                         scheme == "https" &&
-                                        !com.barroute.network.security.PrivateNetworkSecurityInterceptor.local(
+                                        com.barroute.network.security.PrivateNetworkSecurityInterceptor.isPublicHost(
                                             url.host.orEmpty()
                                         )
                                 ) {
@@ -887,7 +1026,9 @@ private fun Ui.EmbeddedFrontendWebView(
                                             put("name", m.speakerName)
                                             put("role", m.role.name.lowercase())
                                             put("is_user", m.role == MessageRole.USER)
+                                            put("is_system", m.role == MessageRole.SYSTEM)
                                             put("is_hidden", m.isHidden)
+                                            put("mes", m.content)
                                             put("message", m.content)
                                         }
                                     }
@@ -896,23 +1037,45 @@ private fun Ui.EmbeddedFrontendWebView(
                             expandMacroText = { raw ->
                                 DisplayMacroExpander.expand(raw, charName, userName)
                             },
-                            runSlash = { cmd -> slashHandler?.invoke(cmd) ?: "" },
+                            runSlash = { cmd ->
+                                val nowElapsed = android.os.SystemClock.elapsedRealtime()
+                                val tap = lastUserTapMs.get()
+                                if (tap <= 0L || nowElapsed - tap > 2_500L || nowElapsed - lastActionMs.get() < 1_500L) {
+                                    toast("已阻止卡片未交互自动执行指令")
+                                    ""
+                                } else {
+                                    lastUserTapMs.set(0L)
+                                    lastActionMs.set(nowElapsed)
+                                    slashHandler?.invoke(cmd) ?: ""
+                                }
+                            },
                             input = { v -> setInput?.invoke(v) },
-                            send = { v -> submit?.invoke(v) },
+                            send = { v ->
+                                val nowElapsed = android.os.SystemClock.elapsedRealtime()
+                                val tap = lastUserTapMs.get()
+                                if (tap <= 0L || nowElapsed - tap > 2_500L || nowElapsed - lastActionMs.get() < 1_500L) {
+                                    setInput?.invoke(v)
+                                    toast("已阻止卡片自动发送，内容已填入输入框")
+                                } else {
+                                    lastUserTapMs.set(0L)
+                                    lastActionMs.set(nowElapsed)
+                                    submit?.invoke(v)
+                                }
+                            },
                             notifyToast = { msg -> toast(msg) },
                             height = { h -> heightHandler(h) },
                         )
-                    bridgeRef = bridge
+                    bridgeHolder[0] = bridge
                     addJavascriptInterface(bridge, "BarRoute")
-                    loadDataWithBaseURL(VIRTUAL_ORIGIN, document, "text/html", "UTF-8", null)
+                    loadUrl("https://$VIRTUAL_HOST/__card__")
                 }
             },
             onRelease = {
                 mainHandler.removeCallbacksAndMessages(null)
-                bridgeRef?.destroy()
-                bridgeRef = null
                 it.removeJavascriptInterface("BarRoute")
                 it.stopLoading()
+                bridgeHolder[0]?.destroy()
+                bridgeHolder[0] = null
                 it.loadUrl("about:blank")
                 it.destroy()
             },

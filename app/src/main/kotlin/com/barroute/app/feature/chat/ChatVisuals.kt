@@ -381,19 +381,7 @@ fun Ui.ChatBeautifyContent(
     FlowPills {
         CompactPill("一键恢复默认配置", chosen = card.defaultReadingMode == ReadingMode.IMMERSIVE && pref.fontSize in 13.0f..14.0f && !pref.cardBorderVisible) {
             updateCard { copy(defaultReadingMode = ReadingMode.IMMERSIVE) }
-            preference {
-                it.copy(
-                    theme = 0,
-                    fontSize = 13.5f,
-                    lineHeightMultiplier = 1.48f,
-                    paragraphCompact = true,
-                    cardOpacity = 0.72f,
-                    cardBorderVisible = false,
-                    cardRadiusDp = 10,
-                    bgDim = 0.24f,
-                    bgBlurDp = 0,
-                )
-            }
+            preference { it.resetAppearance() }
             toast("已恢复默认配置")
         }
         CompactPill("沉浸立绘", chosen = card.defaultReadingMode == ReadingMode.IMMERSIVE) {

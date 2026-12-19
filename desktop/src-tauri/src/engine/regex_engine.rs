@@ -29,12 +29,31 @@ fn normalize_js_classes(src:&str)->String{
  }
  out
 }
-pub fn compile(pattern:&str,insensitive:bool)->Result<(fancy_regex::Regex,bool)>{
+use std::sync::{LazyLock,Mutex};
+use std::collections::VecDeque;
+type RxEntry=(Arc<fancy_regex::Regex>,bool);
+static RX_CACHE:LazyLock<Mutex<VecDeque<((String,bool),RxEntry)>>>=LazyLock::new(Default::default);
+pub fn compile(pattern:&str,insensitive:bool)->Result<RxEntry>{
+ let key=(pattern.to_owned(),insensitive);
+ {
+  let mut cache=RX_CACHE.lock().unwrap_or_else(|e|e.into_inner());
+  if let Some(pos)=cache.iter().position(|(k,_)|k==&key){
+   if let Some(entry)=cache.remove(pos){
+    let res=entry.1.clone();
+    cache.push_back(entry);
+    return Ok(res);
+   }
+  }
+ }
  let mut source=pattern;let mut flags="g";
  if let Some((p,f))=source.strip_prefix('/').and_then(|v|v.rsplit_once('/')).filter(|(_,f)|f.chars().all(|x|"gimsuydv".contains(x))){source=p;flags=f}
  let mut mode:String=flags.chars().filter(|c|"ims".contains(*c)).collect();if insensitive&&!mode.contains('i'){mode.push('i')}
  let x=normalize_js_classes(source);let expr=if mode.is_empty(){x}else{format!("(?{mode}){x}")};
- Ok((fancy_regex::RegexBuilder::new(&expr).backtrack_limit(200000).build()?,flags.contains('g')))
+ let compiled=(Arc::new(fancy_regex::RegexBuilder::new(&expr).backtrack_limit(200000).build()?),flags.contains('g'));
+ let mut cache=RX_CACHE.lock().unwrap_or_else(|e|e.into_inner());
+ if cache.len()>=256{cache.pop_front();}
+ cache.push_back((key,compiled.clone()));
+ Ok(compiled)
 }
 pub fn apply(script:&V,text:&str,depth:i64,m:&mut Macros)->Result<String>{
  if b(&script["disabled"])||depth<num(&script["minDepth"],0)||depth>num(&script["maxDepth"],i64::MAX)||s(&script["findRegex"]).is_empty(){return Ok(text.into())}
@@ -45,12 +64,23 @@ pub fn apply(script:&V,text:&str,depth:i64,m:&mut Macros)->Result<String>{
  let repl=m.resolve(&repl_raw,false,false).replace("\u{e000}MATCH\u{e000}","{{match}}");
  let trims:Vec<String>=list(&script["trimStrings"]).iter().map(|t|m.resolve(s(t),false,false)).filter(|t|!t.is_empty()).collect();
  let (rx,all)=compile(&pat,false)?;
- let caps=re(r"(?i)\{\{match\}\}|\$(?:\$|&|[0-9]{1,2})");let mut out=String::new();let mut i=0;let mut count=0usize;
+ let named_groups:HashSet<String>=rx.capture_names().flatten().map(str::to_owned).collect();
+ let caps=re(r"(?i)\{\{match\}\}|\$(?:\$|&|`|'|<[^<>]+>|[0-9]{1,2})");let mut out=String::new();let mut i=0;let mut count=0usize;
  for hit in rx.captures_iter(text){let hit=hit?;let h=hit.get(0).unwrap();out.push_str(&text[i..h.start()]);
  let groups=hit.len().saturating_sub(1);
  out.push_str(&caps.replace_all(&repl,|c:&regex::Captures|{
   let tok=&c[0];
   if tok=="$$"{return "$".to_string()}
+  if tok=="$`"{return text[..h.start()].to_owned()}
+  if tok=="$'"{return text[h.end()..].to_owned()}
+  if let Some(gname)=tok.strip_prefix("$<").and_then(|v|v.strip_suffix('>')){
+   if named_groups.contains(gname){
+    let mut v=hit.name(gname).map(|x|x.as_str().to_owned()).unwrap_or_default();
+    for trim in &trims{v=v.replace(trim,"")}
+    return v;
+   }
+   return tok.to_owned();
+  }
   let mut value=if tok=="$&"||tok.eq_ignore_ascii_case("{{match}}"){
    hit.get(0).map(|v|v.as_str().to_owned()).unwrap_or_default()
   }else if let Some(num_str)=tok.strip_prefix('$'){
@@ -59,7 +89,9 @@ pub fn apply(script:&V,text:&str,depth:i64,m:&mut Macros)->Result<String>{
     hit.get(n).map(|v|v.as_str().to_owned()).unwrap_or_default()
    }else if n>=10&&n/10>=1&&n/10<=groups{
     let first=n/10;let rest=n%10;
-    format!("{}{rest}",hit.get(first).map(|v|v.as_str()).unwrap_or(""))
+    let mut g=hit.get(first).map(|v|v.as_str().to_owned()).unwrap_or_default();
+    for trim in &trims{g=g.replace(trim,"")}
+    return format!("{g}{rest}");
    }else{
     return tok.to_owned();
    }
@@ -83,7 +115,8 @@ pub fn run(d:&V,card:&V,placement:&str,raw:&str,depth:i64,prompt:bool,m:&mut Mac
 }
 pub fn split(raw:&str)->V{
  let mut options:Vec<String>=vec![];let mut draws=vec![];let prefix=re(r"^\s*(?:[-*•·]|[\(（]?(?:\d+|[a-zA-Z])[\)）.、:：\-])\s*");
- let text=re(r"(?is)<options\b[^>]*>(.*?)</options>").replace_all(raw,|c:&regex::Captures|{
+ let no_think=re(r"(?is)<think\b[^>]*>.*?</think\s*>").replace_all(raw,"");
+ let text=re(r"(?is)<options\b[^>]*>(.*?)</options>").replace_all(&no_think,|c:&regex::Captures|{
   for p in c[1].split(['|','\n']).map(|p|prefix.replace(p,"").trim().to_owned()).filter(|p|!p.is_empty()){
    if !options.contains(&p){options.push(p);}
   }

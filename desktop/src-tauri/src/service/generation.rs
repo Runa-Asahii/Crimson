@@ -5,6 +5,9 @@ use commands::chat_cmds::*;
 use network::providers;
 use std::sync::atomic::Ordering;
 use tauri::Emitter;
+pub fn strip_options(raw:&str)->String{
+ re(r"(?is)<options\b[^>]*>.*?</options>").replace_all(raw,"").trim_end().to_owned()
+}
 pub async fn ask(store:&db::Store,p:&V,text:&str)->Result<String>{
  let mut g=json!(models::GenerationSettings::default());g["stream"]=json!(false);
  let ms=json!([{"role":"USER","content":text}]);let raw=(p["completionMode"]=="TEXT_INSTRUCT"||p["providerType"]=="KOBOLD_CPP").then(||render(list(&ms),s(&p["instructTemplateId"]),""));
@@ -63,7 +66,7 @@ async fn generate(app:&tauri::AppHandle,store:&db::Store,op:&str,v:&V,partial:Ar
  let profile=active(&d,"profiles",&cid).clone();ensure!(profile.is_object(),"请先配置模型");
  let prefs=d["prefs"].clone();let tr=&prefs["translateConfig"];let sum=&prefs["summarizeConfig"];let cap=&prefs["captionConfig"];
  if op=="gen.translate"||op=="gen.summary"{let text=if op=="gen.summary"{summary(&d,&c)}else{translate(tr,s(&v["text"]),false)};
- let reply=ask(store,&profile,&text).await?;return store.edit(|d|{let mut ch=find(d,"chats",id).clone();if op=="gen.summary"{ch["summaryText"]=json!(reply);ch["summaryUpToCount"]=json!(chain(d,&ch).iter().filter(|n|!b(&n["isHidden"])).count())}else{ch["translations"][s(&v["node"])]=json!(reply)}
+ let reply=ask(store,&profile,&text).await?;return store.edit(|d|{let mut ch=find(d,"chats",id).clone();ensure!(ch.is_object(),"存档不存在");if op=="gen.summary"{ch["summaryText"]=json!(reply);ch["summaryUpToCount"]=json!(chain(d,&ch).iter().filter(|n|!b(&n["isHidden"])).count())}else{ch["translations"][s(&v["node"])]=json!(reply)}
  db::put(d,"chats",ch)?;Ok(json!(reply))})}
  if op=="gen.polish"{
   let raw=s(&v["text"]);ensure!(!raw.trim().is_empty(),"请输入要润色的内容");
@@ -83,10 +86,13 @@ async fn generate(app:&tauri::AppHandle,store:&db::Store,op:&str,v:&V,partial:Ar
  let mut continue_parent=V::Null;
  if op=="gen.continue"{
   let leaf=find(&d,"nodes",&c["activeLeafNodeId"]);
-  if leaf["role"]=="ASSISTANT"{continue_prefix=s(&leaf["content"]).to_owned();continue_parent=leaf["parentId"].clone();}
+  if leaf["role"]=="ASSISTANT"{
+   continue_prefix=strip_options(s(&leaf["content"]));
+   continue_parent=leaf["parentId"].clone();
+  }
  }
  if op=="gen.send"{
-  let mut m=macros(&d,&c);let mut text=m.expand(s(&v["text"]),true);
+  let mut m=macros(&d,&c);let before_send_vars=json!(m.vars);let mut text=m.expand(s(&v["text"]),true);
   let mut send_images=v["images"].clone();
   if b(&cap["enabled"])&&!b(&cap["preferNativeVision"])&&!list(&v["images"]).is_empty(){
    let mut captions=vec![];
@@ -100,10 +106,11 @@ async fn generate(app:&tauri::AppHandle,store:&db::Store,op:&str,v:&V,partial:Ar
    if !captions.is_empty(){if !text.is_empty(){text.push('\n');}text.push_str(&captions.join("\n"));send_images=json!([]);}
   }
   let translated=if b(&tr["enabled"])&&b(&tr["autoTranslateOutgoing"]){ask(store,&profile,&translate(tr,&text,true)).await.ok()}else{None};
-  store.edit(|d|{save_vars(d,id,&json!(m.vars))?;let n=append(d,&mut c,"USER",translated.as_deref().unwrap_or(&text),&send_images,&V::Null)?;
-  if translated.is_some(){c["translations"][s(&n["id"])]=json!(text);db::put(d,"chats",c.clone())?;}Ok(())})?;d=store.data();let _=app.emit("generation",json!({"type":"message_sent","id":id}));
+  store.edit(|d|{merge_vars(d,id,&before_send_vars,&json!(m.vars))?;let mut ch=find(d,"chats",id).clone();ensure!(ch.is_object(),"存档不存在");let n=append(d,&mut ch,"USER",translated.as_deref().unwrap_or(&text),&send_images,&V::Null)?;
+  if translated.is_some(){ch["translations"][s(&n["id"])]=json!(text);db::put(d,"chats",ch.clone())?;}c=ch;Ok(())})?;d=store.data();let _=app.emit("generation",json!({"type":"message_sent","id":id}));
  }
  let g=active(&d,"presets",&prid)["generationSettings"].clone();
+ let before_gen_vars=json!(macros(&d,&c).vars);
  let mut a=assemble(&d,&c,&store.injections.lock());
  if op=="gen.impersonate"{
   let mut msgs=list(&a["messages"]).to_vec();
@@ -120,11 +127,11 @@ async fn generate(app:&tauri::AppHandle,store:&db::Store,op:&str,v:&V,partial:Ar
  }
  let before=chain(&d,&c).iter().filter(|n|!b(&n["isHidden"])).count();
  let target_parent=if op=="gen.continue"&&!continue_prefix.is_empty(){continue_parent.clone()}else{c["activeLeafNodeId"].clone()};
- let mut last_emit=tokio::time::Instant::now()-std::time::Duration::from_millis(100);
+ let mut last_emit:Option<tokio::time::Instant>=None;
  let result=providers::complete(&store.root,&profile,&g,&a,|p|{
   {let mut st=partial.lock();st.0=p.text.clone();st.1=p.reasoning.clone();st.2=target_parent.clone();st.3=profile["modelId"].clone();st.4=continue_prefix.clone();}
-  if last_emit.elapsed()>=std::time::Duration::from_millis(60){
-   last_emit=tokio::time::Instant::now();
+  if last_emit.is_none_or(|t|t.elapsed()>=std::time::Duration::from_millis(60)){
+   last_emit=Some(tokio::time::Instant::now());
    let _=app.emit("generation",json!({"type":"token","id":id,"text":p.text,"reasoning":p.reasoning}));
   }
  }).await?;
@@ -133,16 +140,17 @@ async fn generate(app:&tauri::AppHandle,store:&db::Store,op:&str,v:&V,partial:Ar
  let final_text=if op=="gen.continue"&&!continue_prefix.is_empty(){format!("{continue_prefix}{raw_text}")}else{raw_text.to_owned()};
  let translated=if b(&tr["enabled"])&&b(&tr["autoTranslateIncoming"]){ask(store,&profile,&translate(tr,&final_text,false)).await.ok()}else{None};
  let node=store.edit(|d|{
-  let mut ch=find(d,"chats",id).clone();ensure!(ch.is_object());ch["activeLeafNodeId"]=target_parent.clone();ch["loreState"]=a["loreState"].clone();save_vars(d,id,&a["updatedVariables"])?;
+  let mut ch=find(d,"chats",id).clone();ensure!(ch.is_object());ch["activeLeafNodeId"]=target_parent.clone();ch["loreState"]=a["loreState"].clone();merge_vars(d,id,&before_gen_vars,&a["updatedVariables"])?;
   let reason_val=if s(&result["reasoning"]).trim().is_empty(){V::Null}else{result["reasoning"].clone()};
   let n=append(d,&mut ch,"ASSISTANT",&final_text,&V::Null,&json!({"reasoningContent":reason_val,"reasoningDurationMs":result["reasoningMs"],"generationTimeMs":result["duration"],"modelName":profile["modelId"],"inspectionJson":a["inspection"].to_string()}))?;
   if let Some(t)=translated{ch["translations"][s(&n["id"])]=json!(t);db::put(d,"chats",ch.clone())?}
   if !list(&result["disabled"]).is_empty(){
    let mut p=find(d,"profiles",&profile["id"]).clone();
    if p.is_object(){
-    let arr=p["disabledParameters"].as_array_mut().unwrap();
-    for item in list(&result["disabled"]){if !arr.contains(item){arr.push(item.clone());}}
-    db::put(d,"profiles",p)?;
+    if let Some(arr)=p["disabledParameters"].as_array_mut(){
+     for item in list(&result["disabled"]){if !arr.contains(item){arr.push(item.clone());}}
+     db::put(d,"profiles",p)?;
+    }
    }
   }
   Ok(n)
@@ -159,4 +167,16 @@ async fn generate(app:&tauri::AppHandle,store:&db::Store,op:&str,v:&V,partial:Ar
   }
  }
  Ok(node)
+}
+
+#[cfg(test)]
+mod tests{
+ use super::*;
+ #[test] fn strip_options_keeps_draw_and_body(){
+  let src="她轻轻叹了口气。<draw>moonlit balcony</draw>\n<options>回应她|沉默</options>\n";
+  let cleaned=strip_options(src);
+  assert!(cleaned.contains("她轻轻叹了口气。"));
+  assert!(cleaned.contains("<draw>moonlit balcony</draw>"));
+  assert!(!cleaned.contains("<options>"));
+ }
 }

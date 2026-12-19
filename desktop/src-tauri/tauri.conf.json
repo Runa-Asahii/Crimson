@@ -1,5 +1,5 @@
 {
-  "productName": "Bar Route",
+  "productName": "Crimson",
   "identifier": "com.barroute.desktop",
   "version": "1.3.2",
   "build": {
@@ -12,7 +12,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "Bar Route",
+        "title": "Crimson",
         "minWidth": 960,
         "minHeight": 640,
         "width": 1280,

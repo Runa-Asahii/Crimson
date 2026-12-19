@@ -18,12 +18,12 @@ pub fn command(store:&db::Store,op:&str,v:&V)->Result<V>{
  "lib.defaults"=>{let mut defs=models::defaults();defs["PromptPreset"]=db::seeds::preset(false);defs["PromptPreset"]["isDefault"]=json!(false);Ok(defs)},
  "lib.demo"=>db::seeds::demo(store),
  "lib.cover"=>Ok(json!(db::seeds::cover(&store.root,num(id,0))?)),
- "lib.media"=>Ok(json!(db::media::media(&store.root,&fs::read(s(&v["path"]))?,k)?)),
+ "lib.media"=>{let p=s(&v["path"]);ensure!(Path::new(p).metadata()?.len()<=64*1024*1024,"媒体文件超过 64MB 上限");Ok(json!(db::media::media(&store.root,&fs::read(p)?,k)?))},
  "lib.read"=>{let path=s(&v["path"]);let data=db::media::read_owned(&store.root,path)?;let mime=mime_guess::from_path(path).first_or_octet_stream();ensure!(mime.type_()=="image"||mime.type_()=="font"||path.ends_with(".ttf"));Ok(json!(format!("data:{mime};base64,{}",sync::crypto_envelope::enc(data))))},
  "lib.regex"=>Ok(json!(regex_engine::apply(&v["row"],s(&v["text"]),num(&v["depth"],0),&mut macro_engine::Macros::default())?)),
  "lib.lore"=>{let lines:Vec<String>=s(&v["text"]).lines().map(str::to_owned).collect();let input=if lines.is_empty(){vec![String::new()]}else{lines};Ok(json!(lorebook_engine::scan(&v["row"],&input,num(&v["turn"],1),&mut json!({}))))},
  "lib.preview"=>Ok(json!(macro_engine::DisplayMacroExpander::preview(s(&v["text"])))),
- "lib.prefs"=>store.edit(|d|{let mut patch=v["patch"].clone();ensure!(patch.is_object());for key in &db::prefs::LOCAL[..4]{patch.as_object_mut().unwrap().remove(*key);}
+ "lib.prefs"=>store.edit(|d|{let mut patch=v["patch"].clone();ensure!(patch.is_object());for key in db::prefs::SYNC_DEVICE_LOCAL{patch.as_object_mut().unwrap().remove(key);}
  if let Some(tts)=patch.get_mut("ttsConfig"){credentials(tts,&v["key"])?}
  merge(&mut d["prefs"],&patch);Ok(V::Null)}),
  "lib.reset"=>store.edit(|d|{let def=db::prefs::init();for k in ["theme","fontSize","lineHeightMultiplier","paragraphCompact","cardOpacity","cardBorderVisible","cardRadiusDp","bgDim","bgBlurDp","useAvatarAsFallbackBg","globalBgPath","defaultBgPreset","autoOptionsEnabled","autoOptionsCount","fontPath","openingCurtain","rightDockExpanded","ctrlEnter"]{d["prefs"][k]=def[k].clone()}Ok(V::Null)}),
@@ -45,8 +45,13 @@ pub fn command(store:&db::Store,op:&str,v:&V)->Result<V>{
    if let Some(arr)=target[k].as_array_mut(){if !arr.iter().any(|x|b(&x["isDefault"])){if let Some(first)=arr.first_mut(){first["isDefault"]=json!(true);}}}
   }
   if let Some(bid)=embedded_id{
-   let still_used=list(&target["cards"]).iter().any(|c|c["embeddedLorebookId"]==bid);
-   if !still_used{if let Some(books)=target["books"].as_array_mut(){books.retain(|b|s(&b["id"])!=bid);}}
+   let still_used=list(&target["cards"]).iter().any(|c|c["embeddedLorebookId"]==bid||list(&c["linkedLorebookIds"]).iter().any(|x|s(x)==bid))
+    ||list(&target["chats"]).iter().any(|ch|s(&ch["characterId"])!=s(id)&&list(&ch["linkedLorebookIds"]).iter().any(|x|s(x)==bid));
+   if !still_used{
+    if let Some(books)=target["books"].as_array_mut(){
+     books.retain(|bk|!(s(&bk["id"])==bid&&!b(&bk["isGlobal"])));
+    }
+   }
   }
   return Ok(V::Null)
  },

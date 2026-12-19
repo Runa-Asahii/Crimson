@@ -5,6 +5,7 @@ import com.barroute.network.sync.SyncCryptoEnvelope
 import java.io.IOException
 import java.net.InetAddress
 import okhttp3.Dns
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
@@ -16,7 +17,7 @@ class ClearTextBlockedException(val origin: String) : IOException("禁止公网�
 class PrivateNetworkSecurityInterceptor : Interceptor {
     companion object {
         fun local(host: String): Boolean {
-            val h = host.lowercase().removeSurrounding("[", "]")
+            val h = host.lowercase().removeSurrounding("[", "]").trimEnd('.')
             if (h == "localhost" || h == "::1" || h.endsWith(".local")) return true
             if (SyncCryptoEnvelope.privateIp(h)) return true
             val parts = h.split('.')
@@ -43,8 +44,20 @@ class PrivateNetworkSecurityInterceptor : Interceptor {
             if (bytes.size == 4) {
                 val b0 = bytes[0].toInt() and 255
                 if (b0 == 0 || b0 >= 224) return false
+            } else if (bytes.size == 16) {
+                val s0 = ((bytes[0].toInt() and 255) shl 8) or (bytes[1].toInt() and 255)
+                val s1 = ((bytes[2].toInt() and 255) shl 8) or (bytes[3].toInt() and 255)
+                // IPv6 仅放行全球单播 2000::/3，并排除文档保留段 2001:db8::/32
+                if ((s0 and 0xe000) != 0x2000) return false
+                if (s0 == 0x2001 && s1 == 0x0db8) return false
             }
             return true
+        }
+
+        fun isPublicHost(host: String): Boolean {
+            if (host.isBlank() || local(host)) return false
+            val resolved = runCatching { InetAddress.getAllByName(host).toList() }.getOrNull() ?: return false
+            return resolved.isNotEmpty() && resolved.all { isPublicIp(it) }
         }
 
         /**
@@ -58,10 +71,12 @@ class PrivateNetworkSecurityInterceptor : Interceptor {
             initialRequest: Request,
             allowSameLanOrigin: Triple<String, String, Int>? = null,
             maxRedirects: Int = 5,
+            hopAllowed: ((HttpUrl) -> Boolean)? = null,
         ): Response {
             var currentReq = initialRequest
             for (hop in 0..maxRedirects) {
                 val url = currentReq.url
+                if (hopAllowed != null && !hopAllowed(url)) throw IOException("已拦截非官方更新地址")
                 val isSameLan =
                     hop == 0 &&
                         allowSameLanOrigin != null &&

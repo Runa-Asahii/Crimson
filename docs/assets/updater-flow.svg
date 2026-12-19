@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 300" width="1200" height="300">
+  <defs>
+    <linearGradient id="updBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#13141A"/>
+      <stop offset="100%" stop-color="#1E1824"/>
+    </linearGradient>
+    <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#D6B283"/>
+    </marker>
+  </defs>
+  <rect width="1200" height="300" rx="20" fill="url(#updBg)" stroke="#FFFFFF" stroke-opacity="0.08"/>
+  <text x="42" y="44" fill="#8AD8C8" font-family="'Segoe UI',sans-serif" font-size="13" font-weight="600" letter-spacing="3">SHA-256 VERIFIED IN-APP UPDATER  ·  INTEGRITY CHECK</text>
+  <text x="42" y="72" fill="#F4EDF0" font-family="'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif" font-size="23" font-weight="700">双端内置安全更新防线（默认关闭自动检查）</text>
+
+  <!-- Node 1 -->
+  <g transform="translate(38,108)">
+    <rect width="204" height="142" rx="14" fill="#1E1F24" stroke="#8B7CF6" stroke-opacity="0.5"/>
+    <text x="18" y="30" fill="#8B7CF6" font-family="monospace" font-size="11" font-weight="700">STEP 1 · METADATA</text>
+    <text x="18" y="56" fill="#F4EDF0" font-family="'Segoe UI','Microsoft YaHei',sans-serif" font-size="15" font-weight="700">GitHub Release API</text>
+    <text x="18" y="82" fill="#ACA6B0" font-family="monospace" font-size="10.5">api.github.com</text>
+    <text x="18" y="102" fill="#ACA6B0" font-family="'Segoe UI','Microsoft YaHei',sans-serif" font-size="11">仅 GET 版本号与日志</text>
+    <text x="18" y="122" fill="#98DCD0" font-family="'Segoe UI','Microsoft YaHei',sans-serif" font-size="11">过滤 draft / prerelease</text>
+  </g>
+  <line x1="242" y1="179" x2="268" y2="179" stroke="#D6B283" stroke-width="2" marker-end="url(#arr)"/>
+
+  <!-- Node 2 -->
+  <g transform="translate(274,108)">
+    <rect width="204" height="142" rx="14" fill="#1E1F24" stroke="#D6B283" stroke-opacity="0.5"/>
+    <text x="18" y="30" fill="#D6B283" font-family="monospace" font-size="11" font-weight="700">STEP 2 · SSRF GUARD</text>
+    <text x="18" y="56" fill="#F4EDF0" font-family="'Segoe UI','Microsoft YaHei',sans-serif" font-size="15" font-weight="700">逐跳白名单 &amp; DNS 锁定</text>
+    <text x="18" y="82" fill="#ACA6B0" font-family="monospace" font-size="10.5">HTTPS :443 · ≤ 5 hops</text>
+    <text x="18" y="102" fill="#ACA6B0" font-family="'Segoe UI','Microsoft YaHei',sans-serif" font-size="11">仅官方 GitHub 资产域名</text>
+    <text x="18" y="122" fill="#DFA571" font-family="'Segoe UI','Microsoft YaHei',sans-serif" font-size="11">拒绝对回环/内网地址请求</text>
+  </g>
+  <line x1="478" y1="179" x2="504" y2="179" stroke="#D6B283" stroke-width="2" marker-end="url(#arr)"/>
+
+  <!-- Node 3 -->
+  <g transform="translate(510,108)">
+    <rect width="204" height="142" rx="14" fill="#1E1F24" stroke="#EE7596" stroke-opacity="0.55"/>
+    <text x="18" y="30" fill="#EE7596" font-family="monospace" font-size="11" font-weight="700">STEP 3 · STREAM</text>
+    <text x="18" y="56" fill="#F4EDF0" font-family="'Segoe UI','Microsoft YaHei',sans-serif" font-size="15" font-weight="700">流式下载至临时目录</text>
+    <text x="18" y="82" fill="#ACA6B0" font-family="monospace" font-size="10.5">MAX 256 MiB · 64KiB buf</text>
+    <text x="18" y="102" fill="#ACA6B0" font-family="'Segoe UI','Microsoft YaHei',sans-serif" font-size="11">同步拉取 SHA256SUMS.txt</text>
+    <text x="18" y="122" fill="#EE7596" font-family="'Segoe UI','Microsoft YaHei',sans-serif" font-size="11">边写盘边增量算哈希</text>
+  </g>
+  <line x1="714" y1="179" x2="740" y2="179" stroke="#D6B283" stroke-width="2" marker-end="url(#arr)"/>
+
+  <!-- Node 4 -->
+  <g transform="translate(746,108)">
+    <rect width="204" height="142" rx="14" fill="#221721" stroke="#EE7596" stroke-width="1.6"/>
+    <text x="18" y="30" fill="#EE7596" font-family="monospace" font-size="11" font-weight="700">STEP 4 · HARD GATE</text>
+    <text x="18" y="56" fill="#F4EDF0" font-family="'Segoe UI','Microsoft YaHei',sans-serif" font-size="15" font-weight="700">SHA-256 强制门禁</text>
+    <text x="18" y="82" fill="#8AD8C8" font-family="'Segoe UI','Microsoft YaHei',sans-serif" font-size="11">✓ 64 位哈希完全一致才放行</text>
+    <text x="18" y="104" fill="#F87171" font-family="'Segoe UI','Microsoft YaHei',sans-serif" font-size="11">✕ 缺失 / 篡改 1 字节即</text>
+    <text x="18" y="122" fill="#F87171" font-family="'Segoe UI','Microsoft YaHei',sans-serif" font-size="11" font-weight="700">立即删临时包并终止安装</text>
+  </g>
+  <line x1="950" y1="179" x2="976" y2="179" stroke="#D6B283" stroke-width="2" marker-end="url(#arr)"/>
+
+  <!-- Node 5 -->
+  <g transform="translate(982,108)">
+    <rect width="180" height="142" rx="14" fill="#172220" stroke="#8AD8C8" stroke-opacity="0.55"/>
+    <text x="18" y="30" fill="#8AD8C8" font-family="monospace" font-size="11" font-weight="700">STEP 5 · INSTALL</text>
+    <text x="18" y="56" fill="#F4EDF0" font-family="'Segoe UI','Microsoft YaHei',sans-serif" font-size="15" font-weight="700">拉起系统安装器</text>
+    <text x="18" y="82" fill="#ACA6B0" font-family="'Segoe UI','Microsoft YaHei',sans-serif" font-size="11">Win 安装版：NSIS 向导</text>
+    <text x="18" y="102" fill="#ACA6B0" font-family="'Segoe UI','Microsoft YaHei',sans-serif" font-size="11">Win 便携版：定位 Zip</text>
+    <text x="18" y="122" fill="#8AD8C8" font-family="'Segoe UI','Microsoft YaHei',sans-serif" font-size="11">Android：FileProvider</text>
+  </g>
+
+  <text x="600" y="278" text-anchor="middle" fill="#ACA6B0" font-family="'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif" font-size="11">隐私隔离：autoCheckAppUpdates / ignoredUpdateVersion / lastUpdateCheckAt / lastNotifiedUpdateVersion 仅留本机，不参与同步与 ZIP 备份</text>
+</svg>

@@ -431,6 +431,15 @@ data class Library(
             else -> error("不支持的记录")
         }
 
+    fun purge(s: ChatSession): Library =
+        copy(
+            chats = chats.filterNot { it.id == s.id },
+            nodes = nodes.filterNot { it.chatId == s.id },
+            memories = memories.filterNot { it.chatId == s.id },
+            variables = variables.filterNot { it.chatId == s.id },
+            bookmarks = bookmarks.filterNot { it.chatId == s.id },
+        )
+
     fun normalized(): Library {
         val ids = cards.mapTo(HashSet(cards.size)) { it.id }
         val sessions =
@@ -478,8 +487,29 @@ data class Library(
                 groupedSnapshots.values.flatMap {
                     it.sortedByDescending { v -> v.createdAt }.take(20)
                 }
+        val validNodesByChat =
+            nextNodes.filter { it.deletedAt == null }.groupBy { it.chatId }
+        val repairedSessions =
+            sessions.map { chat ->
+                val list = validNodesByChat[chat.id].orEmpty()
+                if (list.isEmpty()) {
+                    if (chat.activeLeafNodeId != null) chat.copy(activeLeafNodeId = null) else chat
+                } else if (list.any { it.id == chat.activeLeafNodeId }) {
+                    chat
+                } else {
+                    val parents = list.mapNotNullTo(HashSet()) { it.parentId }
+                    val leaf =
+                        list.filter { it.id !in parents }
+                            .maxWithOrNull(compareBy({ it.updatedAt }, { it.id }))
+                            ?.id
+                    chat.copy(activeLeafNodeId = leaf)
+                }
+            }
+        val sessionsChanged =
+            repairedSessions.size != chats.size ||
+                repairedSessions.indices.any { repairedSessions[it] !== chats[it] }
         return if (
-            sessions === chats &&
+            !sessionsChanged &&
                 nextNodes === nodes &&
                 nextBookmarks === bookmarks &&
                 nextVariables === variables &&
@@ -490,7 +520,7 @@ data class Library(
             this
         else
             copy(
-                chats = sessions,
+                chats = repairedSessions,
                 nodes = nextNodes,
                 bookmarks = nextBookmarks,
                 variables = nextVariables,

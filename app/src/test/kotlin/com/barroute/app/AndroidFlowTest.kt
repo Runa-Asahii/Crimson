@@ -173,16 +173,19 @@ class AndroidFlowTest {
             val coordinator = ui.activity.coordinator
             val chatId = repo.current.chats.single().id
             val service = Robolectric.buildService(GenerationForegroundService::class.java).create()
-            coordinator.start(Request(chatId, text = "question"))
-            service.get().onStartCommand(android.content.Intent(), 0, 1)
-            ui.waitUntil(10000) { !coordinator.state.value.running }
-            assertNull(coordinator.state.value.error)
-            val chain = repo.current.chain(repo.current.chats.single())
-            assertEquals(3, chain.size)
-            assertEquals("response", chain.last().content)
-            assertEquals("reason", chain.last().reasoningContent)
-            assertNotNull(chain.last().inspectionJson)
-            service.destroy()
+            try {
+                coordinator.start(Request(chatId, text = "question"))
+                service.get().onStartCommand(android.content.Intent(), 0, 1)
+                ui.waitUntil(10000) { !coordinator.state.value.running }
+                assertNull(coordinator.state.value.error)
+                val chain = repo.current.chain(repo.current.chats.single())
+                assertEquals(3, chain.size)
+                assertEquals("response", chain.last().content)
+                assertEquals("reason", chain.last().reasoningContent)
+                assertNotNull(chain.last().inspectionJson)
+            } finally {
+                service.destroy()
+            }
         }
     }
 }

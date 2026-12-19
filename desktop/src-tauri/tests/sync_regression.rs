@@ -41,7 +41,15 @@ async fn live_server_replay_409_ws_no_echo()->Result<()>{
  let(_dir,a)=local_store()?;let(_dir2,b)=local_store()?;let addr=std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
  let task=tokio::spawn(server::serve(a.clone(),addr.port()));tokio::time::sleep(Duration::from_millis(120)).await;
  let mut p=client::pair(&b,&addr.to_string(),&a.code()).await?;let key=p.key()?;p.auto_sync_enabled=true;b.store.pair(&p)?;
+ // R2-P1-2 / RE-P3-04: 伪造未鉴权 UDP found 候选不得覆写 paired_devices.last_host，且 sync() 须回退到已保存地址成功
+ b.found.lock().insert(p.device_id.clone(),json!({"host":"192.168.250.250","httpPort":47999,"seen":now()}));
+ b.command("sync",json!({"deviceId":p.device_id,"mode":"MERGE"})).await?;
+ assert_eq!(b.peer(&p.device_id)?.last_host,addr.ip().to_string());
+ b.found.lock().remove(&p.device_id);
  let id=b.hello()["deviceId"].as_str().unwrap().to_string();let ts=now();let nonce=hex::encode(random::<16>());let path="/sync/v1/push";let body=wrap(&key,&format!("{id}{path}{ts}"),&json!({}))?;let sig=proof(&key,&sign_text("POST",path,ts,&nonce,&body));
+ // BF3-P1-02: unauthenticated request to /sync/v1/push must be rejected with 401 before buffering body
+ let unauth=reqwest::Client::builder().no_proxy().build()?.post(format!("http://{addr}{path}")).body(vec![b'x';65536]).send().await?;
+ assert_eq!(unauth.status(),401);
  a.store.generating.store(true,Ordering::SeqCst);
  for status in [409,401]{let r=reqwest::Client::builder().no_proxy().build()?.post(format!("http://{addr}{path}")).header("X-BarRoute-Device",&id).header("X-BarRoute-Timestamp",ts).header("X-BarRoute-Nonce",&nonce).header("X-BarRoute-Sig",&sig).body(body.clone()).send().await?;assert_eq!(r.status(),status)}
  a.store.generating.store(false,Ordering::SeqCst);

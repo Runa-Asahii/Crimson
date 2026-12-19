@@ -13,12 +13,12 @@ use crypto_envelope::*;
 use std::net::IpAddr;
 use rand::Rng;
 pub struct Sync{
- pub store:Arc<Store>,pub pin:Mutex<(String,i64)>,challenges:Mutex<HashMap<String,(IpAddr,i64,[u8;32],Vec<u8>,V)>>,attempts:Mutex<HashMap<IpAddr,Vec<i64>>>,nonces:Mutex<HashMap<String,i64>>,pub found:Mutex<HashMap<String,V>>,pub logs:Mutex<Vec<String>>,pub sockets:Mutex<HashSet<String>>,pub inbound:Mutex<HashSet<String>>,pub gate:tokio::sync::Mutex<()>,pub jobs:Mutex<Vec<tokio::task::JoinHandle<()>>>
+ pub store:Arc<Store>,pub pin:Mutex<(String,i64)>,challenges:Mutex<HashMap<String,(IpAddr,i64,[u8;32],Vec<u8>,V)>>,attempts:Mutex<HashMap<IpAddr,Vec<i64>>>,nonces:Mutex<HashMap<String,i64>>,pub found:Mutex<HashMap<String,V>>,pub logs:Mutex<Vec<String>>,pub sockets:Mutex<HashSet<String>>,pub inbound:Mutex<HashMap<String,usize>>,pub gate:tokio::sync::Mutex<()>,pub jobs:Mutex<Vec<tokio::task::JoinHandle<()>>>,pub body_slots:Arc<tokio::sync::Semaphore>
 }
 impl Sync{
- pub fn new(store:Arc<Store>)->Arc<Self>{Arc::new(Self{store,pin:Default::default(),challenges:Default::default(),attempts:Default::default(),nonces:Default::default(),found:Default::default(),logs:Default::default(),sockets:Default::default(),inbound:Default::default(),gate:Default::default(),jobs:Default::default()})}
+ pub fn new(store:Arc<Store>)->Arc<Self>{Arc::new(Self{store,pin:Default::default(),challenges:Default::default(),attempts:Default::default(),nonces:Default::default(),found:Default::default(),logs:Default::default(),sockets:Default::default(),inbound:Default::default(),gate:Default::default(),jobs:Default::default(),body_slots:Arc::new(tokio::sync::Semaphore::new(2))})}
  pub fn log(&self,text:&str){let mut l=self.logs.lock();l.insert(0,format!("{}  {text}",chrono::Local::now().format("%H:%M:%S")));l.truncate(50);}
- pub fn hello(&self)->V{let db=self.store.db.lock();let p=&db.data["prefs"];json!({"proto":PROTO,"deviceId":p["syncDeviceId"],"deviceName":p["syncDeviceName"],"httpPort":p["syncPort"],"platform":"windows","appVersion":"1.3.2","timestamp":now(),"pairable":self.pin.lock().1>now()})}
+ pub fn hello(&self)->V{let db=self.store.db.lock();let p=&db.data["prefs"];json!({"proto":PROTO,"deviceId":p["syncDeviceId"],"deviceName":p["syncDeviceName"],"httpPort":p["syncPort"],"platform":"windows","appVersion":env!("CARGO_PKG_VERSION"),"timestamp":now(),"pairable":self.pin.lock().1>now()})}
  pub fn code(&self)->String{let pin=format!("{:06}",rand::rngs::OsRng.gen_range(0..1000000));self.challenges.lock().clear();*self.pin.lock()=(pin.clone(),now()+300000);pin}
  pub fn peer(&self,id:&str)->Result<Peer>{self.store.peers()?.into_iter().find(|p|p.device_id==id).context("设备未配对")}
  pub fn start_pair(&self,ip:IpAddr,v:V)->Result<V>{
@@ -34,8 +34,15 @@ impl Sync{
  verify(&key,&format!("confirm:{client_id}:{cid}"),s(&v["clientProofB64"]))?;
  {let mut pin=self.pin.lock();ensure!(pin.1==expires);*pin=Default::default();}
  let mut h=self.hello();let id=s(&h["deviceId"]);let secret=derive(&key,&salt,"barroute-secret-v1");
- self.store.pair(&paired(&client,ip,num(&client["httpPort"],47292) as u16,&secret)?)?;
+ self.store.pair(&paired(&client,ip,num(&client["httpPort"],47292).clamp(1,65535) as u16,&secret)?)?;
  h["serverProofB64"]=json!(proof(&key,&format!("server:{id}:{cid}")));Ok(h)
+ }
+ pub fn pre_auth(&self,id:&str,ts:i64,nonce:&str)->Result<Peer>{
+ ensure!(now().abs_diff(ts)<=120000&&nonce.len()==32&&nonce.bytes().all(|c|c.is_ascii_hexdigit()));
+ let p=self.peer(id)?;
+ let mut set=self.nonces.lock();set.retain(|_,t|now()-*t<300000);
+ ensure!(set.len()<50000&&!set.contains_key(nonce),"请求重复");
+ Ok(p)
  }
  pub fn auth(&self,method:&str,path:&str,id:&str,ts:i64,nonce:&str,sig:&str,body:&[u8])->Result<Peer>{
  ensure!(now().abs_diff(ts)<=120000&&nonce.len()==32&&nonce.bytes().all(|c|c.is_ascii_hexdigit()));

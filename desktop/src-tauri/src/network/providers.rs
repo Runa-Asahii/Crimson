@@ -4,7 +4,7 @@ use base64::{Engine,engine::general_purpose::STANDARD as B64};
 use tokio::time::{timeout,Duration};
 pub fn payload(root:&Path,p:&V,g:&V,assembly:&V)->Result<(String,V)>{
  let provider=s(&p["providerType"]);let base=endpoint(p);let model=s(&p["modelId"]);let stream=b(&g["stream"]);let max=num(&g["maxResponseTokens"],1024).clamp(1,1000000);
- let thinking=b(&g["enableThinking"]);let budget=num(&g["thinkingBudgetTokens"],2048).clamp(1024,1000000);
+ let thinking=b(&g["enableThinking"]);let raw_budget=num(&g["thinkingBudgetTokens"],2048);let budget=if provider=="CLAUDE"{raw_budget.clamp(1024,1000000)}else{raw_budget.clamp(0,1000000)};
  let mut params=sampler_filter::params(p,g);let raw=&assembly["rawTextPrompt"];let mut messages=vec![];let mut system=vec![];
  for m in list(&assembly["messages"]){let mut role=s(&m["role"]).to_lowercase();let text=s(&m["content"]);
  if matches!(provider,"CLAUDE"|"GEMINI")&&role=="system"{system.push(text);continue}
@@ -39,7 +39,8 @@ pub fn payload(root:&Path,p:&V,g:&V,assembly:&V)->Result<(String,V)>{
  },
  "OLLAMA"=>{
   params["num_predict"]=json!(max);params["num_ctx"]=g["maxContextTokens"].clone();
-  let mut v=json!({"model":model,"options":params,"stream":stream,"think":thinking});
+  let mut v=json!({"model":model,"options":params,"stream":stream});
+  if thinking{v["think"]=json!(true);}
   if text_mode{v["prompt"]=raw.clone();v["raw"]=json!(true);}else{v["messages"]=json!(messages);}
   (format!("{}/api/{}",base.trim_end_matches("/api"),if text_mode{"generate"}else{"chat"}),v)
  },
@@ -89,7 +90,7 @@ pub async fn complete(root:&Path,p:&V,g:&V,a:&V,mut progress:impl FnMut(&Parser)
  Ok(json!({"text":parser.text,"reasoning":parser.reasoning,"duration":start.elapsed().as_millis(),"reasoningMs":reasoning_ms,"disabled":disabled}))
 }
 pub async fn models(p:&V)->Result<V>{
- let base=endpoint(p);let url=match s(&p["providerType"]){"GEMINI"=>format!("{}/v1beta/models",base.trim_end_matches("/v1beta")),"OLLAMA"=>format!("{base}/api/tags"),"KOBOLD_CPP"=>format!("{base}/api/v1/model"),"CLAUDE"|"TEXT_GEN_WEBUI"=>join(base,"/v1/models"),_=>format!("{base}/models")};
+ let base=endpoint(p);let url=match s(&p["providerType"]){"GEMINI"=>format!("{}/v1beta/models",base.trim_end_matches("/v1beta")),"OLLAMA"=>format!("{}/api/tags",base.trim_end_matches("/api")),"KOBOLD_CPP"=>format!("{base}/api/v1/model"),"CLAUDE"|"TEXT_GEN_WEBUI"=>join(base,"/v1/models"),_=>format!("{base}/models")};
  let start=now();let v=json_req(request(p,&url,false)?).await?;let mut ids=vec![];
  if v["result"].is_string(){ids.push(s(&v["result"]))}
  for x in list(&v["data"]).iter().chain(list(&v["models"])){ids.push(x["id"].as_str().unwrap_or(s(&x["name"])).trim_start_matches("models/"))}

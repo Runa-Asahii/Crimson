@@ -33,7 +33,8 @@ pub fn params(p:&V,g:&V)->V{
    "OLLAMA"=>matches!(k,"temperature"|"topP"|"topK"|"minP"|"seed"|"stopStrings"|"repetitionPenalty"|"mirostatMode"|"mirostatTau"|"mirostatEta"|"tfsZ"),
    "CLAUDE"=>matches!(k,"temperature"|"topP"|"topK"|"stopStrings"),
    "GEMINI"=>matches!(k,"temperature"|"topP"|"topK"|"stopStrings"|"seed"|"frequencyPenalty"|"presencePenalty"),
-   "KOBOLD_CPP"|"TEXT_GEN_WEBUI"=>true,
+   "KOBOLD_CPP"=>!matches!(k,"frequencyPenalty"|"presencePenalty"),
+   "TEXT_GEN_WEBUI"=>true,
    _=>is_local_oai||matches!(k,"temperature"|"topP"|"frequencyPenalty"|"presencePenalty"|"seed"|"stopStrings"),
   };
   if !ok{continue}

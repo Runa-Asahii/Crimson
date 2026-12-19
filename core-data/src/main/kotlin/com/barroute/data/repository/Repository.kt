@@ -301,20 +301,25 @@ constructor(
                     base = base.put(Persona(newId(), "我", isDefault = true, updatedAt = now()))
                 if (readResult.hadReadErrors) {
                     // 读库存在受损行时避免执行级联 orphan 删除与媒体清理，先保存新增默认预设/人设并安全发布状态
-                    db.runInTransaction(Runnable { db.dao().persist(old, base) })
+                    db.runInTransaction(Runnable {
+                        db.dao().persist(old, base)
+                        val dao=db.syncDao()
+                        dao.track(null,base,origin)
+                        if(dao.meta().none{it.tableName=="preferences"})dao.preference(config)
+                    })
                     mutable.value = base
                 } else {
                     val normalized = base.normalized()
-                    db.runInTransaction(Runnable { db.dao().persist(old, normalized) })
+                    db.runInTransaction(Runnable {
+                        db.dao().persist(old, normalized)
+                        val dao=db.syncDao()
+                        dao.track(null,normalized,origin)
+                        dao.track(old,normalized,origin)
+                        if(dao.meta().none{it.tableName=="preferences"})dao.preference(config)
+                    })
                     runCatching { cleanMedia(normalized) }
                     mutable.value = normalized
                 }
-                db.runInTransaction(Runnable{
-                    val dao=db.syncDao()
-                    dao.track(null,current,origin)
-                    if(!readResult.hadReadErrors)dao.track(old,current,origin)
-                    if(dao.meta().none{it.tableName=="preferences"})dao.preference(config)
-                })
             }
         }
 
@@ -517,7 +522,7 @@ constructor(
         }
     }
 
-    suspend fun importCard(bytes: ByteArray) {
+    suspend fun importCard(bytes: ByteArray) = withContext(Dispatchers.IO) {
         val image =
             bytes.size >= 8 && bytes.copyOfRange(0, 8).contentEquals(PngCardCodec.signature)
         val isZip = bytes.size >= 2 && bytes[0] == 80.toByte() && bytes[1] == 75.toByte()

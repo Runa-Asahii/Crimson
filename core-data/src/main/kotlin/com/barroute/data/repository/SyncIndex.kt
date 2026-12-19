@@ -111,7 +111,7 @@ internal fun SyncDao.importMeta(m:Meta){
     }
     expire(now()-90L*86400000)
 }
-internal val localFields=setOf("syncDeviceId","syncDeviceName","syncPort","syncServerEnabled","ready","notificationAsked","ctrlEnter")
+internal val localFields=setOf("syncDeviceId","syncDeviceName","syncPort","syncServerEnabled","ready","notificationAsked","ctrlEnter","autoCheckAppUpdates","ignoredUpdateVersion","lastUpdateCheckAt","lastNotifiedUpdateVersion")
 internal fun SyncDao.preference(p:PreferencesState):Boolean{
     val hash=canonicalHash(JsonObject(elem(p).jsonObject-localFields))
     val prev=meta().firstOrNull{it.tableName=="preferences"}

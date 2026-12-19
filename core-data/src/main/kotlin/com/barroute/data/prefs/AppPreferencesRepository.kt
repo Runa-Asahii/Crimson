@@ -65,13 +65,38 @@ data class PreferencesState(
     val checkExtensionUpdates: Boolean = false,
     // 默认 1 以确保旧版 JSON（缺省该字段）能准确命中一次 v1->v2 迁移；全新安装通过 freshDefault() 直接置为 2
     val uiSchemaVersion: Int = 1,
+    // 应用更新偏好：仅保存在本机，不同步、不进备份
+    val autoCheckAppUpdates: Boolean = false,
+    val ignoredUpdateVersion: String = "",
+    val lastUpdateCheckAt: Long = 0,
+    val lastNotifiedUpdateVersion: String = "",
 ) {
+    fun resetAppearance(): PreferencesState = copy(
+        theme = 0,
+        fontSize = 13.5f,
+        lineHeightMultiplier = 1.48f,
+        paragraphCompact = true,
+        cardOpacity = 0.72f,
+        cardBorderVisible = false,
+        cardRadiusDp = 10,
+        bgDim = 0.24f,
+        bgBlurDp = 0,
+        useAvatarAsFallbackBg = true,
+        globalBgPath = null,
+        defaultBgPreset = 1,
+        autoOptionsEnabled = true,
+        autoOptionsCount = 3,
+        fontPath = null,
+        openingCurtain = true,
+        rightDockExpanded = true,
+    )
+
     companion object {
         fun freshDefault(): PreferencesState = PreferencesState(uiSchemaVersion = 2)
     }
 }
 
-private fun PreferencesState.migrateIfNeeded(): PreferencesState {
+internal fun PreferencesState.migrateIfNeeded(): PreferencesState {
     if (uiSchemaVersion >= 2) return this
     // 从 v1.0/v1.1 升级时，平滑收敛过大的旧版字号(16.0/14.5)至 Meimodu 推荐排版
     val migratedFont = if (fontSize in 14.4f..16.5f) 13.5f else fontSize
@@ -103,19 +128,25 @@ class AppPreferencesRepository @Inject constructor(@ApplicationContext val conte
                 } ?: PreferencesState.freshDefault()
             }
 
-    internal var onChange:(suspend (PreferencesState)->Unit)?=null
+    @Volatile internal var onChange:(suspend (PreferencesState)->Unit)?=null
     suspend fun change(f: (PreferencesState) -> PreferencesState) {
-        remote(f)
-        onChange?.invoke(flow.first())
+        val updated = remoteAndGet(f)
+        onChange?.invoke(updated)
     }
     internal suspend fun remote(f: (PreferencesState) -> PreferencesState) {
+        remoteAndGet(f)
+    }
+    private suspend fun remoteAndGet(f: (PreferencesState) -> PreferencesState): PreferencesState {
+        lateinit var out: PreferencesState
         context.settings.edit { prefs ->
             val current =
                 prefs[key]?.let { v ->
                     runCatching { decode<PreferencesState>(v).migrateIfNeeded() }
                         .getOrElse { PreferencesState.freshDefault() }
                 } ?: PreferencesState.freshDefault()
-            prefs[key] = encode(f(current).copy(uiSchemaVersion = 2))
+            out = f(current).copy(uiSchemaVersion = 2)
+            prefs[key] = encode(out)
         }
+        return out
     }
 }

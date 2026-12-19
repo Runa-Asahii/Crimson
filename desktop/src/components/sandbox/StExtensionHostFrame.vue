@@ -38,7 +38,8 @@ async function receive(e:MessageEvent){
   case 'ask':{
    try{
     const prompt=typeof v?.text==='string'?v.text:String(v?.text?.quietPrompt??v?.text?.prompt??'')
-    const ok=await confirmAction('扩展请求调用当前助手模型，确认发送？')
+    const preview=prompt.length>80?prompt.slice(0,80)+'…':prompt
+    const ok=await confirmAction('扩展请求调用当前助手模型，确认发送？'+(preview?'\n\n预览：'+preview:''))
     const text=ok?await call<string>('ai.text',{idea:prompt}):''
     w.postMessage({type:'answer',value:{id:v.id,text}},'*')
    }catch(err){
@@ -46,7 +47,7 @@ async function receive(e:MessageEvent){
    }
    break
   }
-  case 'save':if(Array.isArray(v))for(const m of v){const n=l.get('nodes',m.id);if(n.chatId===host.ctx.id&&typeof m.mes==='string'&&n.content!==m.mes)await l.save('nodes',{...n,content:m.mes})}break
+  case 'save':if(Array.isArray(v))for(const m of v){if(!m||typeof m!=='object')continue;const n=l.get('nodes',m.id);if(n.chatId===host.ctx.id&&typeof m.mes==='string'&&n.content!==m.mes)await l.save('nodes',{...n,content:m.mes})}break
   case 'add':if(host.ctx.id&&v?.mes)await l.exec('chat.append',{id:host.ctx.id,role:v.is_user?'USER':'ASSISTANT',text:v.mes});break
  }
 }

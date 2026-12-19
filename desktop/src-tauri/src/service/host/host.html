@@ -114,7 +114,7 @@ window.BrExtHost={
       const r = (rawRole === undefined || rawRole === null || Number.isNaN(Number(rawRole))) ? 0 : Number(rawRole);
       bridge && bridge.setExtensionPrompt(String(k || ''), String(v || ''), p, d, r);
     },
-    runSlash(name,args){return slashCallbacks[String(name||'').toLowerCase()]?.({},args)},
+    runSlash(name,args){return slashCallbacks[String(name||'').replace(/^\//,'').toLowerCase()]?.({},args)},
     registerSlash(name, cb) { const k=String(name||'').replace(/^\//,'').toLowerCase(); if(!k)return; slashCallbacks[k] = cb; bridge && bridge.registerSlashCommand(k); },
     markLoaded(id, name) { bridge && bridge.markExtensionLoaded(id); bridge && bridge.log('✓ 已加载扩展：' + name); },
     log(m) { bridge && bridge.log(String(m || '')); },
@@ -230,7 +230,7 @@ window.BrExtHost={
         String(ev).split(/\s+/).forEach(e => {
           arr.forEach(el => el.addEventListener(e, evt => {
             if (!sel) fn && fn.call(el, evt);
-            else { const hit = evt.target && evt.target.closest && evt.target.closest(sel); if (hit) fn && fn.call(hit, evt); }
+            else { let hit = null; try { hit = evt.target && evt.target.closest && evt.target.closest(sel); } catch {} if (hit) fn && fn.call(hit, evt); }
           }));
         });
         return obj;
@@ -239,7 +239,7 @@ window.BrExtHost={
       click(fn) { return fn ? obj.on('click', fn) : (arr.forEach(e => e.click()), obj); },
       change(fn) { return fn ? obj.on('change', fn) : (arr.forEach(e => e.dispatchEvent(new Event('change'))), obj); },
       trigger(ev) { arr.forEach(e => e.dispatchEvent(new Event(ev, { bubbles: true }))); return obj; },
-      find(sel) { const found = []; arr.forEach(e => e.querySelectorAll && found.push(...e.querySelectorAll(sel))); return wrap(found); },
+      find(sel) { const found = []; arr.forEach(e => { try { e.querySelectorAll && found.push(...e.querySelectorAll(sel)); } catch {} }); return wrap(found); },
       addClass(c) { arr.forEach(e => String(c).split(/\s+/).filter(Boolean).forEach(x => e.classList && e.classList.add(x))); return obj; },
       removeClass(c) { arr.forEach(e => String(c).split(/\s+/).filter(Boolean).forEach(x => e.classList && e.classList.remove(x))); return obj; },
       toggleClass(c, f) { arr.forEach(e => e.classList && e.classList.toggle(c, f)); return obj; },
@@ -251,8 +251,8 @@ window.BrExtHost={
       empty() { arr.forEach(e => e.innerHTML = ''); return obj; },
       remove() { arr.forEach(e => e.remove()); return obj; },
       each(fn) { arr.forEach((e, i) => fn.call(e, i, e)); return obj; },
-      is(sel) { return !!(arr[0] && (sel === ':checked' ? arr[0].checked : arr[0].matches && arr[0].matches(sel))); },
-      closest(sel) { return wrap(arr.map(e => e.closest && e.closest(sel))); },
+      is(sel) { try { return !!(arr[0] && (sel === ':checked' ? arr[0].checked : arr[0].matches && arr[0].matches(sel))); } catch { return false; } },
+      closest(sel) { return wrap(arr.map(e => { try { return e.closest && e.closest(sel); } catch { return null; } })); },
       parent() { return wrap(arr.map(e => e.parentElement)); },
       children() { const c = []; arr.forEach(e => c.push(...(e.children || []))); return wrap(c); }
     });
@@ -272,7 +272,7 @@ window.BrExtHost={
     if (!sel) return wrap([]);
     if (typeof sel === 'string') {
       if (sel.trim().startsWith('<')) return wrap(parseHtml(sel));
-      return wrap(document.querySelectorAll(sel));
+      try { return wrap(document.querySelectorAll(sel)); } catch { return wrap([]); }
     }
     if (sel instanceof Node || sel === window) return wrap([sel]);
     if (Array.isArray(sel)) return wrap(sel);
@@ -292,16 +292,17 @@ const host=window.__ST_HOST__;
 addEventListener('message',e=>{
  if(e.source!==parent)return;
  const {type,value}=e.data||{};
- if(type==='context'){
+ if(type==='context'&&value&&typeof value==='object'){
   Object.assign(state,value);
   host.charName=value.char||'';
   host.userName=value.user||'我';
-  if(Array.isArray(value.chat))liveChat.splice(0,liveChat.length,...value.chat);
+  if(Array.isArray(value.worlds)){host.worlds=host.worlds||[];host.worlds.length=0;for(const w of value.worlds)host.worlds.push(w);}
+  if(Array.isArray(value.chat)){liveChat.length=0;for(const m of value.chat)liveChat.push(m);}
   if(value.theme)applyTheme(value.theme);
   host.onContextChange?.();
  }
- if(type==='event')host.dispatchNativeEvent(String(value.name||'').toLowerCase(),JSON.stringify(value.payload||{}));
- if(type==='slash')host.runSlash?.(value.name,value.args);
+ if(type==='event'&&value&&typeof value==='object')host.dispatchNativeEvent(String(value.name||'').toLowerCase(),JSON.stringify(value.payload||{}));
+ if(type==='slash'&&value&&typeof value==='object')host.runSlash?.(value.name,value.args);
 });
 for(const info of state.extensions||[]){
  try{

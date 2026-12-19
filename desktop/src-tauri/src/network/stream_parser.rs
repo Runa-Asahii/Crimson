@@ -1,7 +1,7 @@
 use crate::*;
 
 #[derive(Default)]
-pub struct Parser{pub text:String,pub reasoning:String,pending:String,thinking:bool,sse_buf:Vec<String>}
+pub struct Parser{pub text:String,pub reasoning:String,pending:String,thinking:bool,sse_buf:Vec<String>,sse_bytes:usize,sse_depth:usize,sse_in_str:bool,sse_esc:bool}
 fn has_real_error(v:&V)->Option<String>{
  match &v["error"]{
   V::Null|V::Bool(false)=>None,
@@ -35,11 +35,27 @@ impl Parser{
  Ok(())}
  fn flush_sse(&mut self)->Result<()>{
   if self.sse_buf.is_empty(){return Ok(())}
-  let frame=self.sse_buf.join("\n");self.sse_buf.clear();
+  let frame=self.sse_buf.join("\n");self.sse_buf.clear();self.sse_bytes=0;self.sse_depth=0;self.sse_in_str=false;self.sse_esc=false;
   let t=frame.trim();
   if t.is_empty()||t=="[DONE]"{return Ok(())}
   if let Ok(v)=serde_json::from_str::<V>(t){self.event(&v)?;}
   Ok(())
+ }
+ fn advance_sse_depth(&mut self,s:&str){
+  for ch in s.chars(){
+   if self.sse_esc{self.sse_esc=false;continue}
+   if self.sse_in_str{
+    if ch=='\\'{self.sse_esc=true}
+    else if ch=='"'{self.sse_in_str=false}
+   }else{
+    match ch{
+     '"'=>self.sse_in_str=true,
+     '{'|'['=>self.sse_depth=self.sse_depth.saturating_add(1),
+     '}'|']'=>self.sse_depth=self.sse_depth.saturating_sub(1),
+     _=>{}
+    }
+   }
+  }
  }
  pub fn line(&mut self,line:&[u8])->Result<()>{
   let owned=String::from_utf8_lossy(line);
@@ -49,11 +65,14 @@ impl Parser{
   if let Some(rest)=raw.strip_prefix("data:"){
    let payload=rest.strip_prefix(' ').unwrap_or(rest);
    let trimmed=payload.trim();
-   if !self.sse_buf.is_empty()&&(trimmed=="[DONE]"||trimmed.starts_with('{')||serde_json::from_str::<V>(&self.sse_buf.join("\n")).is_ok()){
+   if !self.sse_buf.is_empty()&&(trimmed=="[DONE]"||(trimmed.starts_with('{')&&self.sse_depth==0)){
     self.flush_sse()?;
    }
+   if trimmed=="[DONE]"{self.sse_buf.clear();self.sse_bytes=0;self.sse_depth=0;self.sse_in_str=false;self.sse_esc=false;return Ok(());}
+   self.sse_bytes=self.sse_bytes.saturating_add(payload.len()+1);
+   ensure!(self.sse_bytes<=8*1024*1024,"SSE 单帧超出上限");
    self.sse_buf.push(payload.to_owned());
-   if trimmed=="[DONE]"{self.sse_buf.clear();}
+   self.advance_sse_depth(payload);
    return Ok(());
   }
   if raw.trim_start().starts_with('{'){

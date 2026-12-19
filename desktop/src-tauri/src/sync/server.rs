@@ -1,47 +1,86 @@
 use crate::*;
 
 use super::{Sync,protocol::*,crypto_envelope::*};
-use axum::{Router,body::Bytes,extract::{ConnectInfo,DefaultBodyLimit,State,ws::{WebSocketUpgrade,Message}},response::{IntoResponse,Response},http::{HeaderMap,Method,Uri,StatusCode},routing::get,Json};
+use axum::{Router,body::{Body,Bytes,to_bytes},extract::{ConnectInfo,DefaultBodyLimit,State,ws::{WebSocketUpgrade,Message}},response::{IntoResponse,Response},http::{HeaderMap,Method,Uri,StatusCode},routing::get,Json};
 use std::net::SocketAddr;
+fn hdr<'a>(h:&'a HeaderMap,k:&str)->&'a str{h.get(k).and_then(|v|v.to_str().ok()).unwrap_or_default()}
 fn auth(sync:&Sync,method:&str,path:&str,h:&HeaderMap,body:&[u8])->Result<(Peer,String)>{
- let get=|k:&str|h.get(k).and_then(|v|v.to_str().ok()).unwrap_or_default();
- let id=get("x-barroute-device");let ts=get("x-barroute-timestamp").parse()?;
- let p=sync.auth(method,path,id,ts,get("x-barroute-nonce"),get("x-barroute-sig"),body)?;
+ let id=hdr(h,"x-barroute-device");let ts=hdr(h,"x-barroute-timestamp").parse()?;
+ let p=sync.auth(method,path,id,ts,hdr(h,"x-barroute-nonce"),hdr(h,"x-barroute-sig"),body)?;
  Ok((p,format!("{id}{path}{ts}")))
 }
-async fn handle(State(sync):State<Arc<Sync>>,ConnectInfo(addr):ConnectInfo<SocketAddr>,method:Method,uri:Uri,h:HeaderMap,body:Bytes)->Response{
+async fn read_body_limited(body:Body,limit:usize)->Result<Vec<u8>>{
+ let b=tokio::time::timeout(std::time::Duration::from_secs(30),to_bytes(body,limit)).await.map_err(|_|anyhow::anyhow!("REQUEST_TIMEOUT"))?.map_err(|_|anyhow::anyhow!("PAYLOAD_TOO_LARGE"))?;
+ Ok(b.to_vec())
+}
+async fn handle(State(sync):State<Arc<Sync>>,ConnectInfo(addr):ConnectInfo<SocketAddr>,method:Method,uri:Uri,h:HeaderMap,body:Body)->Response{
  if !local(addr.ip()){return StatusCode::FORBIDDEN.into_response()}
- let result=(||->Result<Response>{
- let path=uri.path_and_query().context("路径")?.as_str();let action=uri.path().strip_prefix("/sync/v1/").context("未知接口")?;
- let ip=addr.ip();let parse=||serde_json::from_slice::<V>(&body);
- match(method.as_str(),action){
- ("GET","hello")=>return Ok(Json(sync.hello()).into_response()),
- ("POST","pair/init") if body.len()<4096=>return Ok(Json(sync.start_pair(ip,parse()?)?).into_response()),
- ("POST","pair/confirm") if body.len()<4096=>return Ok(Json(sync.confirm(ip,parse()?)?).into_response()),
- _=>{}
+ let Some(path)=uri.path_and_query().map(|x|x.as_str().to_owned()) else{return StatusCode::NOT_FOUND.into_response()};
+ let Some(action)=uri.path().strip_prefix("/sync/v1/").map(str::to_owned) else{return StatusCode::NOT_FOUND.into_response()};
+ let ip=addr.ip();
+ let is_public=matches!((method.as_str(),action.as_str()),("GET","hello")|("POST","pair/init")|("POST","pair/confirm"));
+ let limit=match (method.as_str(),action.as_str()){
+  ("GET",_)=>0,
+  ("POST","pair/init")|("POST","pair/confirm")=>4096,
+  ("POST","pull")=>16*1024*1024,
+  ("POST","push")=>192*1024*1024,
+  ("PUT","file")=>64*1024*1024+28,
+  _=>return StatusCode::NOT_FOUND.into_response(),
+ };
+ if !is_public{
+  let Ok(ts)=hdr(&h,"x-barroute-timestamp").parse::<i64>() else{return StatusCode::UNAUTHORIZED.into_response()};
+  if sync.pre_auth(hdr(&h,"x-barroute-device"),ts,hdr(&h,"x-barroute-nonce")).is_err(){return StatusCode::UNAUTHORIZED.into_response()}
  }
- let(p,aad)=auth(&sync,method.as_str(),path,&h,&body)?;let key=p.key()?;
- if (action=="push"||method==Method::PUT)&&sync.store.busy(){return Ok((StatusCode::CONFLICT,Json(json!({"code":"GENERATION_IN_PROGRESS"}))).into_response())}
- let json=match(method.as_str(),action){
- ("GET","manifest")=>{
-  let since=url::form_urlencoded::parse(uri.query().unwrap_or("").as_bytes()).find(|(k,_)|k=="since").and_then(|(_,v)|v.parse().ok()).unwrap_or(0);
-  manifest(&sync.store,since,&p)?
- },
- ("POST","pull")=>packet(&sync.store,&p,&unwrap(&key,&aad,&body)?)?,
- ("POST","push")=>{let count=apply(&sync.store,&p,unwrap(&key,&aad,&body)?)?;let _=sync.store.changes.send(json!({"type":"refresh"}));sync.log(&format!("接收 {count} 项变更"));json!({"applied":count})},
- ("GET"|"PUT","file")=>{
-  let raw_rel=url::form_urlencoded::parse(uri.query().unwrap_or("").as_bytes()).find(|(k,_)|k=="path").map(|(_,v)|v.into_owned()).context("路径")?;
-  let rel=relative(&raw_rel)?;ensure!(p.sync_include_prefs||!rel.starts_with("extensions/"));
-  if method==Method::GET{
-   let mut d=sync.store.data();if !p.sync_include_prefs{d["prefs"]=V::Null}
-   let files=db::media::portable(&sync.store.root,&mut d)?;let file=files.get(rel).context("文件不存在")?;ensure!(file.metadata()?.len()<=67108864);
-   let raw=fs::read(file)?;return Ok(([("X-Plain-SHA256",sha(&raw))],cipher(&key,&aad,&raw,true)?).into_response())
+ if let Some(cl)=h.get("content-length").and_then(|v|v.to_str().ok()).and_then(|v|v.parse::<usize>().ok()){
+  if cl>limit{return StatusCode::PAYLOAD_TOO_LARGE.into_response()}
+ }
+ let _permit=if limit>4096{
+  match sync.body_slots.clone().try_acquire_owned(){Ok(p)=>Some(p),Err(_)=>return StatusCode::TOO_MANY_REQUESTS.into_response()}
+ }else{None};
+ let body_bytes=if limit==0{
+  vec![]
+ }else{
+  match read_body_limited(body,limit).await{
+   Ok(b)=>b,
+   Err(e) if e.to_string()=="REQUEST_TIMEOUT"=>return StatusCode::REQUEST_TIMEOUT.into_response(),
+   Err(e) if e.to_string()=="PAYLOAD_TOO_LARGE"=>return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
+   Err(_)=>return StatusCode::BAD_REQUEST.into_response(),
   }
-  let raw=cipher(&key,&aad,&body,false)?;ensure!(raw.len()<=67108864&&h.get("x-plain-sha256").is_some_and(|v|v==sha(&raw).as_str()));
-  db::media::write(&sync.store.root,rel,&raw)?;json!({"ok":true})
- },
- _=>return Ok(StatusCode::NOT_FOUND.into_response())
- };Ok(wrap(&key,&aad,&json)?.into_response())})();
+ };
+ let query=uri.query().unwrap_or("").to_owned();
+ let sync_bg=sync.clone();
+ let m_str=method.as_str().to_owned();
+ let result=tokio::task::spawn_blocking(move||->Result<Response>{
+  let parse=||serde_json::from_slice::<V>(&body_bytes);
+  match(m_str.as_str(),action.as_str()){
+   ("GET","hello")=>return Ok(Json(sync_bg.hello()).into_response()),
+   ("POST","pair/init")=>return Ok(Json(sync_bg.start_pair(ip,parse()?)?).into_response()),
+   ("POST","pair/confirm")=>return Ok(Json(sync_bg.confirm(ip,parse()?)?).into_response()),
+   _=>{}
+  }
+  let(p,aad)=auth(&sync_bg,&m_str,&path,&h,&body_bytes)?;let key=p.key()?;
+  if (action=="push"||m_str=="PUT")&&sync_bg.store.busy(){return Ok((StatusCode::CONFLICT,Json(json!({"code":"GENERATION_IN_PROGRESS"}))).into_response())}
+  let json=match(m_str.as_str(),action.as_str()){
+   ("GET","manifest")=>{
+    let since=url::form_urlencoded::parse(query.as_bytes()).find(|(k,_)|k=="since").and_then(|(_,v)|v.parse().ok()).unwrap_or(0);
+    manifest(&sync_bg.store,since,&p)?
+   },
+   ("POST","pull")=>packet(&sync_bg.store,&p,&unwrap(&key,&aad,&body_bytes)?)?,
+   ("POST","push")=>{let count=apply(&sync_bg.store,&p,unwrap(&key,&aad,&body_bytes)?)?;let _=sync_bg.store.changes.send(json!({"type":"refresh"}));sync_bg.log(&format!("接收 {count} 项变更"));json!({"applied":count})},
+   ("GET"|"PUT","file")=>{
+    let raw_rel=url::form_urlencoded::parse(query.as_bytes()).find(|(k,_)|k=="path").map(|(_,v)|v.into_owned()).context("路径")?;
+    let rel=relative(&raw_rel)?;ensure!(p.sync_include_prefs||!rel.starts_with("extensions/"));
+    if m_str=="GET"{
+     let mut d=sync_bg.store.data();if !p.sync_include_prefs{d["prefs"]=V::Null}
+     let files=db::media::portable(&sync_bg.store.root,&mut d)?;let file=files.get(rel).context("文件不存在")?;ensure!(file.metadata()?.len()<=67108864);
+     let raw=fs::read(file)?;return Ok(([("X-Plain-SHA256",sha(&raw))],cipher(&key,&aad,&raw,true)?).into_response())
+    }
+    let raw=cipher(&key,&aad,&body_bytes,false)?;ensure!(raw.len()<=67108864&&h.get("x-plain-sha256").is_some_and(|v|v==sha(&raw).as_str()));
+    db::media::write(&sync_bg.store.root,rel,&raw)?;json!({"ok":true})
+   },
+   _=>return Ok(StatusCode::NOT_FOUND.into_response())
+  };Ok(wrap(&key,&aad,&json)?.into_response())
+ }).await.unwrap_or_else(|e|Err(anyhow::anyhow!(e)));
  result.unwrap_or_else(|e|{
   let msg=e.to_string();
   if msg=="GENERATION_IN_PROGRESS"{(StatusCode::CONFLICT,Json(json!({"code":"GENERATION_IN_PROGRESS"}))).into_response()}
@@ -54,8 +93,8 @@ async fn events(State(sync):State<Arc<Sync>>,ConnectInfo(addr):ConnectInfo<Socke
  let Ok((peer,_))=auth(&sync,"GET","/sync/v1/events",&h,&[]) else{return StatusCode::UNAUTHORIZED.into_response()};
  ws.on_upgrade(move |mut socket|async move{
  struct InboundGuard(Arc<Sync>,String);
- impl Drop for InboundGuard{fn drop(&mut self){self.0.inbound.lock().remove(&self.1);}}
- sync.inbound.lock().insert(peer.device_id.clone());
+ impl Drop for InboundGuard{fn drop(&mut self){let mut m=self.0.inbound.lock();if let Some(c)=m.get_mut(&self.1){if *c<=1{m.remove(&self.1);}else{*c-=1;}}}}
+ *sync.inbound.lock().entry(peer.device_id.clone()).or_insert(0)+=1;
  let _guard=InboundGuard(sync.clone(),peer.device_id.clone());
  let mut rx=sync.store.changes.subscribe();
  let mut ping=tokio::time::interval(std::time::Duration::from_secs(20));
@@ -70,11 +109,16 @@ async fn events(State(sync):State<Arc<Sync>>,ConnectInfo(addr):ConnectInfo<Socke
     }
    }
   },
-  event=rx.recv()=>{if let Ok(v)=event{if v["type"]=="delta"{pending=Some((tokio::time::Instant::now()+std::time::Duration::from_millis(500),v));}}},
+  event=rx.recv()=>{match event{
+   Ok(v) if v["type"]=="delta"=>{pending=Some((tokio::time::Instant::now()+std::time::Duration::from_millis(500),v));},
+   Err(tokio::sync::broadcast::error::RecvError::Lagged(_))=>{pending=Some((tokio::time::Instant::now()+std::time::Duration::from_millis(500),json!({"type":"delta"})));},
+   Err(tokio::sync::broadcast::error::RecvError::Closed)=>break,
+   Ok(_)=>{}
+  }},
   msg=socket.recv()=>{if !matches!(msg,Some(Ok(Message::Ping(_)|Message::Pong(_)|Message::Text(_)))){break}}
  }} })
 }
 pub async fn serve(sync:Arc<Sync>,port:u16)->Result<()>{
  let listener=tokio::net::TcpListener::bind(("0.0.0.0",port)).await?;
- let app=Router::new().route("/sync/v1/events",get(events)).fallback(handle).layer(DefaultBodyLimit::max(192*1024*1024)).with_state(sync);
+ let app=Router::new().route("/sync/v1/events",get(events)).fallback(handle).layer(DefaultBodyLimit::disable()).with_state(sync);
  axum::serve(listener,app.into_make_service_with_connect_info::<SocketAddr>()).await?;Ok(())}

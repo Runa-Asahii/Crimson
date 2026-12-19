@@ -5,6 +5,7 @@ import com.barroute.engine.extensions.ExtensionManifestParser
 import com.barroute.engine.model.AppError
 import com.barroute.engine.model.InstalledExtension
 import com.barroute.engine.model.TtsConfig
+import com.barroute.engine.model.newId
 import com.barroute.engine.model.now
 import com.barroute.network.provider.ProviderException
 import com.barroute.network.security.PrivateNetworkSecurityInterceptor
@@ -73,7 +74,7 @@ object ExtensionInstaller {
                             val req =
                                 Request.Builder()
                                     .url(candidateUrl)
-                                    .header("User-Agent", "BarRoute/1.3 SillyTavern-Compatible")
+                                    .header("User-Agent", "Crimson/1.3 SillyTavern-Compatible")
                                     .header("Accept", "application/zip, application/octet-stream, */*")
                                     .build()
                             val directLan =
@@ -202,8 +203,8 @@ object ExtensionInstaller {
         val finalDir = File(extRoot, slug)
         require(finalDir.canonicalFile.toPath().parent == extRootCanon) { "非法扩展目录名：$slug" }
 
-        val rawStaging = File(extRoot, ".raw_${slug}_${now()}")
-        val finalStaging = File(extRoot, ".staging_${slug}_${now()}")
+        val rawStaging = File(extRoot, ".raw_${slug}_${newId()}")
+        val finalStaging = File(extRoot, ".staging_${slug}_${newId()}")
         try {
             rawStaging.mkdirs()
             val rawStagingCanon = rawStaging.canonicalFile.toPath()
@@ -291,25 +292,38 @@ object ExtensionInstaller {
             if (!sourceRoot.renameTo(finalStaging)) {
                 sourceRoot.copyRecursively(finalStaging, overwrite = true)
             }
-            val backupDir = File(extRoot, ".backup_${slug}_${now()}")
+            val backupDir = File(extRoot, ".backup_${slug}_${newId()}")
             val hadExisting = finalDir.exists()
+            var backupReady = false
+            var restored = !hadExisting
             try {
                 if (hadExisting) {
                     if (!finalDir.renameTo(backupDir)) {
                         finalDir.copyRecursively(backupDir, overwrite = true)
-                        finalDir.deleteRecursively()
+                        backupReady = true
+                        check(finalDir.deleteRecursively()) { "无法清理旧扩展目录：$slug" }
+                    } else {
+                        backupReady = true
                     }
                 }
                 if (!finalStaging.renameTo(finalDir)) {
                     finalStaging.copyRecursively(finalDir, overwrite = true)
                     finalStaging.deleteRecursively()
                 }
-                if (backupDir.exists()) backupDir.deleteRecursively()
+                restored = true
             } catch (swapErr: Throwable) {
-                if (!finalDir.exists() && backupDir.exists()) {
-                    backupDir.renameTo(finalDir)
+                if (backupReady && backupDir.exists()) {
+                    runCatching { if (finalDir.exists()) finalDir.deleteRecursively() }
+                    restored =
+                        backupDir.renameTo(finalDir) ||
+                            runCatching {
+                                backupDir.copyRecursively(finalDir, overwrite = true)
+                                true
+                            }.getOrDefault(false)
                 }
                 throw swapErr
+            } finally {
+                if (restored && backupDir.exists()) backupDir.deleteRecursively()
             }
 
             val ts = now()

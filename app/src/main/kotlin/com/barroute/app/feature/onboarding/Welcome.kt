@@ -100,7 +100,7 @@ fun Ui.Welcome() {
             )
             Column(Modifier.align(Alignment.BottomStart).padding(20.dp)) {
                 Text(
-                    "Bar Route",
+                    "Crimson",
                     fontFamily = FontFamily.Serif,
                     fontSize = 40.sp,
                     fontWeight = FontWeight.Bold,
@@ -124,7 +124,7 @@ fun Ui.Welcome() {
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Checkbox(demo, { demo = it })
-            Text("导入 1 张互动演示卡\nBar Route 吧台侍者 · 凌夜", fontSize = 14.sp)
+            Text("导入 1 张互动演示卡\nCrimson 吧台侍者 · 凌夜", fontSize = 14.sp)
         }
         Caption("资料保存在这台设备上。生成时，提示词会发送至你选择的模型服务。")
     }

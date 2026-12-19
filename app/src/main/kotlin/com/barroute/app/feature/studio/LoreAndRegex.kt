@@ -202,7 +202,7 @@ fun Ui.EditBook(id: String) {
                 Numeric("延迟轮数", e.delay, 0..1000) { set(e.copy(delay = it)) }
                 Action("完成") { edit = -1 }
                 TextButton({
-                    b = b.copy(entries = b.entries - e)
+                    b = b.copy(entries = b.entries.filterIndexed { i, _ -> i != edit })
                     edit = -1
                 }) {
                     Text("删除条目")

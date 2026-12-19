@@ -7,7 +7,11 @@ import com.barroute.network.security.safeClient
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.TimeUnit.SECONDS
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -58,30 +62,49 @@ object OpenAiTtsClient {
                     if (trimmedKey.isNotEmpty()) {
                         builder.header("Authorization", "Bearer $trimmedKey")
                     }
-                    client.newCall(builder.build()).execute().use { r ->
-                        if (!r.isSuccessful) {
-                            throw ProviderException(
-                                AppError.Unknown(r.code, "TTS 语音接口返回 HTTP ${r.code}")
-                            )
-                        }
-                        val stream =
-                            r.body?.byteStream()
-                                ?: throw ProviderException(AppError.InvalidFormat("TTS 未返回音频数据"))
-                        val out = ByteArrayOutputStream()
-                        val buf = ByteArray(16384)
-                        var total = 0L
-                        stream.use { ins ->
-                            while (true) {
-                                val n = ins.read(buf)
-                                if (n < 0) break
-                                total += n
-                                require(total <= MAX_TTS_AUDIO_BYTES) { "TTS 返回音频超过 25MB 上限" }
-                                out.write(buf, 0, n)
+                    val call = client.newCall(builder.build())
+                    val cancelWatch =
+                        launch(
+                            Dispatchers.Default,
+                            start = CoroutineStart.UNDISPATCHED,
+                        ) {
+                            try {
+                                awaitCancellation()
+                            } finally {
+                                call.cancel()
                             }
                         }
-                        out.toByteArray()
+                    try {
+                        call.execute().use { r ->
+                            if (!r.isSuccessful) {
+                                throw ProviderException(
+                                    AppError.Unknown(r.code, "TTS 语音接口返回 HTTP ${r.code}")
+                                )
+                            }
+                            val stream =
+                                r.body?.byteStream()
+                                    ?: throw ProviderException(AppError.InvalidFormat("TTS 未返回音频数据"))
+                            val out = ByteArrayOutputStream()
+                            val buf = ByteArray(16384)
+                            var total = 0L
+                            stream.use { ins ->
+                                while (true) {
+                                    val n = ins.read(buf)
+                                    if (n < 0) break
+                                    total += n
+                                    require(total <= MAX_TTS_AUDIO_BYTES) { "TTS 返回音频超过 25MB 上限" }
+                                    out.write(buf, 0, n)
+                                }
+                            }
+                            out.toByteArray()
+                        }
+                    } finally {
+                        cancelWatch.cancel()
                     }
                 }
-                .onFailure { if (it is CancellationException) throw it }
+                .onFailure {
+                    coroutineContext.ensureActive()
+                    if (it is CancellationException) throw it
+                }
         }
 }

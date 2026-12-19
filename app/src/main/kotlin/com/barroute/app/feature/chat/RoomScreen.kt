@@ -146,6 +146,7 @@ import com.barroute.engine.pipeline.PromptInspectionSnapshot
 import com.barroute.engine.pipeline.PromptPipeline
 import com.barroute.engine.regex.RegexEngine
 import java.io.File
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -360,7 +361,10 @@ fun Ui.RoomScreen(id: String, showIntro: Boolean = false) {
         }
 
     LaunchedEffect(id) {
-        coordinator.extensionHost.emitEvent("chat_id_changed", """{"chatId":"$id"}""")
+        val payload = kotlinx.serialization.json.buildJsonObject {
+            put("chatId", kotlinx.serialization.json.JsonPrimitive(id))
+        }.toString()
+        coordinator.extensionHost.emitEvent("chat_id_changed", payload)
     }
 
     val notify =
@@ -547,14 +551,16 @@ fun Ui.RoomScreen(id: String, showIntro: Boolean = false) {
     LaunchedEffect(id, draft) {
         delay(500)
         val saved = draft
-        runCatching {
+        try {
             repo.update {
                 chats
                     .find { it.id == id }
                     ?.takeIf { it.draftText != saved }
                     ?.let { put(it.copy(draftText = saved)) } ?: this
             }
-        }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {}
     }
     LaunchedEffect(live.suggestion) {
         live.suggestion?.let {
@@ -741,7 +747,7 @@ fun Ui.RoomScreen(id: String, showIntro: Boolean = false) {
                     }
 
                     if (live.running)
-                        item {
+                        item(key = "__live_stream__") {
                             val radius = pref.cardRadiusDp.coerceIn(4, 20).dp
                             val streamBg =
                                 (if (isDarkTheme) Color(0xFF0E0F13) else ink.surface).copy(
@@ -770,7 +776,7 @@ fun Ui.RoomScreen(id: String, showIntro: Boolean = false) {
                         }
 
                     if (live.error != null && p != null)
-                        item {
+                        item(key = "__live_error__") {
                             Doctor(live.error, p) { fixed ->
                                 act {
                                     repo.save(fixed)
@@ -1132,28 +1138,6 @@ fun Ui.RoomScreen(id: String, showIntro: Boolean = false) {
                         onOpenImageForge = { imageScene = "" },
                         onDone = { sheet = "" },
                     )
-                "连线医生" -> {
-                    if (live.error != null && p != null)
-                        Doctor(live.error, p) { fixed ->
-                            act {
-                                repo.save(fixed)
-                                sheet = ""
-                                live.request?.let { coordinator.start(retryFromError(it)) }
-                            }
-                        }
-                    Item("重试") {
-                        sheet = ""
-                        live.request?.let { run(retryFromError(it)) }
-                    }
-                    Item("模型配置档") {
-                        sheet = ""
-                        go(Connections)
-                    }
-                    Item("关闭提示") {
-                        coordinator.clear()
-                        sheet = ""
-                    }
-                }
                 "发送方式",
                 "附加操作" -> {
                     Item("发送图片（多模态 / 图像描述）", "从相册选图附带给模型，最多 4 张") {

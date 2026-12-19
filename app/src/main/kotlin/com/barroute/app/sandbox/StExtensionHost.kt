@@ -76,48 +76,54 @@ class StExtensionBridge(
     private val expandMacros: (String) -> String,
 ) {
     private val main = Handler(Looper.getMainLooper())
+    @Volatile private var destroyed = false
 
     fun destroy() {
+        destroyed = true
         main.removeCallbacksAndMessages(null)
     }
 
-    @JavascriptInterface fun getAllSettingsJson(): String = readSettingsJson()
+    private fun postMain(block: () -> Unit) {
+        if (!destroyed) main.post { if (!destroyed) block() }
+    }
+
+    @JavascriptInterface fun getAllSettingsJson(): String = if (destroyed) "{}" else readSettingsJson()
 
     @JavascriptInterface
     fun saveAllSettingsJson(raw: String) {
-        main.post { writeSettingsJson(raw) }
+        postMain { writeSettingsJson(raw) }
     }
 
     @JavascriptInterface
     fun setExtensionPrompt(key: String, value: String, position: Int, depth: Int, role: Int) {
-        main.post { onSetPrompt(key, value, position, depth, role) }
+        postMain { onSetPrompt(key, value, position, depth, role) }
     }
 
     @JavascriptInterface
     fun registerSlashCommand(name: String) {
-        main.post { onRegisterSlash(name) }
+        postMain { onRegisterSlash(name) }
     }
 
     @JavascriptInterface
     fun markExtensionLoaded(extId: String) {
-        main.post { onLoaded(extId) }
+        postMain { onLoaded(extId) }
     }
 
     @JavascriptInterface
     fun log(msg: String) {
-        main.post { onLog(msg) }
+        postMain { onLog(msg) }
     }
 
     @JavascriptInterface
     fun toast(msg: String) {
-        if (msg.isNotBlank()) main.post { onToast(msg.take(200)) }
+        if (msg.isNotBlank()) postMain { onToast(msg.take(200)) }
     }
 
-    @JavascriptInterface fun getChatJson(): String = readChatJson()
+    @JavascriptInterface fun getChatJson(): String = if (destroyed) "[]" else readChatJson()
 
-    @JavascriptInterface fun getVarsJson(): String = readVarsJson()
+    @JavascriptInterface fun getVarsJson(): String = if (destroyed) "{}" else readVarsJson()
 
-    @JavascriptInterface fun substituteParams(text: String): String = expandMacros(text)
+    @JavascriptInterface fun substituteParams(text: String): String = if (destroyed) text else expandMacros(text)
 }
 
 private fun extMime(path: String): String =
@@ -182,10 +188,21 @@ private fun virtualStModule(path: String): WebResourceResponse? {
                   h.setExtensionPrompt(k, v, pos, depth, scan, role);
                 }
                 export const chat = h.getChat();
-                export const characters = [];
+                export const characters = h.charName ? [{ name: h.charName }] : [];
                 export const this_chid = 0;
-                export const name1 = h.userName;
-                export const name2 = h.charName;
+                export let name1 = h.userName;
+                export let name2 = h.charName;
+                const prevCtx = h.onContextChange;
+                h.onContextChange = () => {
+                  name1 = h.userName;
+                  name2 = h.charName;
+                  characters.splice(0, characters.length, ...(h.charName ? [{ name: h.charName }] : []));
+                  const latest = h.getChat();
+                  if (Array.isArray(latest) && Array.isArray(chat)) {
+                    chat.splice(0, chat.length, ...latest);
+                  }
+                  if (typeof prevCtx === 'function') prevCtx();
+                };
                 export const main_api = 'openai';
                 export function getRequestHeaders() { return { 'Content-Type': 'application/json' }; }
                 export async function saveChat() {}
@@ -289,6 +306,7 @@ private fun buildHostPageHtml(
     charName: String,
     userName: String,
     settingsMode: Boolean,
+    allowExternalCdn: Boolean,
 ): String {
     val safeChar = jsonForScript(charName)
     val safeUser = jsonForScript(userName)
@@ -296,7 +314,9 @@ private fun buildHostPageHtml(
         extensions
             .filter { it.cssEntry.isNotBlank() }
             .joinToString("\n") { ext ->
-                """<link rel="stylesheet" href="/extensions/${ext.id}/${ext.cssEntry}">"""
+                val rawHref = "/extensions/${ext.id}/${ext.cssEntry}"
+                val safeHref = rawHref.replace("&", "&amp;").replace("\"", "&quot;").replace("<", "&lt;").replace(">", "&gt;")
+                """<link rel="stylesheet" href="$safeHref">"""
             }
     val jsLoaders =
         extensions
@@ -317,12 +337,19 @@ private fun buildHostPageHtml(
                 })()
                 """.trimIndent()
             }
+    val csp =
+        if (allowExternalCdn) {
+            "default-src 'none'; script-src 'self' https: 'unsafe-inline' 'unsafe-eval' blob:; style-src 'self' https: 'unsafe-inline' data:; img-src 'self' https: data: blob:; font-src 'self' https: data:; connect-src 'self' data: blob:; form-action 'none'; base-uri 'self'; frame-src 'none'"
+        } else {
+            "default-src 'none'; script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:; style-src 'self' 'unsafe-inline' data:; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' data: blob:; form-action 'none'; base-uri 'self'; frame-src 'none'"
+        }
     return """
 <!doctype html>
 <html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="$csp">
 <style>
 :root { color-scheme: dark; }
 html,body { background: ${if (settingsMode) "#17181A" else "transparent"}; color: #ECEEF2; margin: 0; padding: ${if (settingsMode) "12px" else "0"}; font: 13.5px/1.5 -apple-system,sans-serif; }
@@ -574,11 +601,21 @@ fun Ui.StExtensionHostView(
                 "::$settingsMode"
         }
     val html =
-        remember(hostSignature, charName, userName) {
-            buildHostPageHtml(activeExts, charName, userName, settingsMode)
+        remember(hostSignature, charName, userName, allowCdn) {
+            buildHostPageHtml(activeExts, charName, userName, settingsMode, allowCdn)
         }
 
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
+
+    LaunchedEffect(webViewRef, charName, userName) {
+        val wv = webViewRef ?: return@LaunchedEffect
+        val safeChar = JsonPrimitive(charName).toString()
+        val safeUser = JsonPrimitive(userName).toString()
+        wv.evaluateJavascript(
+            "if(window.__ST_HOST__){window.__ST_HOST__.name1=$safeUser;window.__ST_HOST__.name2=$safeChar;window.__ST_HOST__.userName=$safeUser;window.__ST_HOST__.charName=$safeChar;if(typeof window.__ST_HOST__.onContextChange==='function')window.__ST_HOST__.onContextChange();}",
+            null,
+        )
+    }
 
     LaunchedEffect(webViewRef) {
         val wv = webViewRef ?: return@LaunchedEffect
@@ -593,7 +630,7 @@ fun Ui.StExtensionHostView(
     }
 
     key(hostSignature, allowCdn) {
-        var bridgeRef: StExtensionBridge? = remember { null }
+        val bridgeHolder = remember { arrayOfNulls<StExtensionBridge>(1) }
         AndroidView(
             modifier = modifier,
             factory = { ctx ->
@@ -605,6 +642,7 @@ fun Ui.StExtensionHostView(
                         allowFileAccess = false
                         allowContentAccess = false
                         blockNetworkLoads = !allowCdn
+                        javaScriptCanOpenWindowsAutomatically = false
                         mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                     }
                     webChromeClient = WebChromeClient()
@@ -622,7 +660,7 @@ fun Ui.StExtensionHostView(
                                 val url = request.url
                                 val scheme = url.scheme?.lowercase().orEmpty()
                                 if (scheme == "data" || scheme == "blob") return null
-                                if (url.host.equals(EXT_HOST, ignoreCase = true)) {
+                                if (scheme == "https" && url.host.equals(EXT_HOST, ignoreCase = true)) {
                                     val path = url.path.orEmpty().removePrefix("/")
                                     virtualStModule(path)?.let { return it }
                                     if (path.startsWith("extensions/")) {
@@ -655,7 +693,7 @@ fun Ui.StExtensionHostView(
                                 if (
                                     allowCdn &&
                                         scheme == "https" &&
-                                        !com.barroute.network.security.PrivateNetworkSecurityInterceptor.local(
+                                        com.barroute.network.security.PrivateNetworkSecurityInterceptor.isPublicHost(
                                             url.host.orEmpty()
                                         )
                                 ) return null
@@ -745,7 +783,7 @@ fun Ui.StExtensionHostView(
                                 DisplayMacroExpander.expand(raw, latestCharName, latestUserName)
                             },
                         )
-                    bridgeRef = bridge
+                    bridgeHolder[0] = bridge
                     addJavascriptInterface(bridge, "BrExtHost")
                     loadDataWithBaseURL(EXT_ORIGIN, html, "text/html", "UTF-8", null)
                     webViewRef = this
@@ -753,10 +791,10 @@ fun Ui.StExtensionHostView(
             },
             onRelease = {
                 if (webViewRef === it) webViewRef = null
-                bridgeRef?.destroy()
-                bridgeRef = null
                 it.removeJavascriptInterface("BrExtHost")
                 it.stopLoading()
+                bridgeHolder[0]?.destroy()
+                bridgeHolder[0] = null
                 it.loadUrl("about:blank")
                 it.destroy()
             },

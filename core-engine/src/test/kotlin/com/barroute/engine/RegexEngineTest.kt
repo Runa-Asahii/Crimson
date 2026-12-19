@@ -122,4 +122,147 @@ class RegexEngineTest {
         assertNull(RegexEngine.parseLiteral("//"))
         assertNotNull(RegexEngine.parseLiteral("/a/i"))
     }
+
+    @Test
+    fun redteamNamedCapturesGetvarRollThinkLoreAndGitBranch() {
+        val me =
+            com.barroute.engine.macro.MacroEngine(
+                mapOf("char" to "凌夜"),
+                mapOf("hp" to "99"),
+            )
+        val script =
+            RegexScript(
+                id = "named_cap",
+                scriptName = "named",
+                findRegex = """/(?<k>\w+):(\d+)/g""",
+                replaceString = "$<k>=$2({{getvar::hp}})",
+            )
+        assertEquals(
+            "atk=5(99)",
+            RegexEngine.apply("atk:5", listOf(script), AI_OUTPUT, 0, false, macroEngine = me),
+        )
+        assertEquals("5", me.expand("{{roll::1d1+4}}"))
+        assertEquals(
+            "hello",
+            com.barroute.engine.macro.DisplayMacroExpander.preview("<think>secret</think>hello", "A", "B"),
+        )
+        assertEquals(
+            100,
+            com.barroute.engine.cardio.StCodec.lore(
+                    Json.parseToJsonElement(
+                            """{"name":"B","entries":[{"uid":1,"key":["k"],"content":"c","useProbability":false,"probability":0}]}"""
+                        )
+                        .jsonObject
+                )
+                .entries[0]
+                .probability,
+        )
+        assertThrows(IllegalArgumentException::class.java) {
+            com.barroute.engine.extensions.ExtensionManifestParser.resolveGitUrl(
+                "https://github.com/a/b",
+                "../../other/repo",
+            )
+        }
+        // SO-P1-03: substituteRegex == 2 escapes only macro values, not the whole regex
+        val escMe = com.barroute.engine.macro.MacroEngine(mapOf("char" to "A.B"))
+        val escScript =
+            RegexScript(
+                id = "esc_sub",
+                scriptName = "esc",
+                findRegex = """/\b{{char}}\b/gi""",
+                replaceString = "Hero",
+                substituteRegex = 2,
+            )
+        assertEquals(
+            "Hi Hero and AXB",
+            RegexEngine.apply("Hi A.B and AXB", listOf(escScript), AI_OUTPUT, 0, false, macroEngine = escMe),
+        )
+        // R2-SO-P2-02: nested macro expansion with substituteRegex == 2 must not double-wrap \Q...\E
+        val nestedMe =
+            com.barroute.engine.macro.MacroEngine(
+                mapOf("char" to "A.B"),
+                mapOf("alias" to "{{char}}"),
+            )
+        val nestedScript =
+            RegexScript(
+                id = "nested_esc",
+                scriptName = "nestedEsc",
+                findRegex = """/{{getvar::alias}}/""",
+                replaceString = "Hit",
+                substituteRegex = 2,
+            )
+        assertEquals(
+            "Hit and AXB",
+            RegexEngine.apply("A.B and AXB", listOf(nestedScript), AI_OUTPUT, 0, false, macroEngine = nestedMe),
+        )
+        // R2-SO-P3-03: extensions.useProbability=false must be updated to true when exported probability < 100
+        val probBook =
+            com.barroute.engine.cardio.StCodec.lore(
+                Json.parseToJsonElement(
+                        """{"name":"P","entries":[{"uid":1,"key":["k"],"content":"v","probability":100,"extensions":{"useProbability":false}}]}"""
+                    )
+                    .jsonObject
+            )
+        val probExported =
+            com.barroute.engine.cardio.StCodec.export(
+                probBook.copy(entries = probBook.entries.map { it.copy(probability = 40) })
+            )
+        assertEquals(
+            40,
+            com.barroute.engine.cardio.StCodec.lore(probExported).entries[0].probability,
+        )
+        // SO-P3-04: unclosed $< must not swallow subsequent $1
+        val unclosed = RegexScript("u", "u", "/(hi)/g", "$<open $1 <div>")
+        assertEquals("$<open hi <div>", RegexEngine.apply("hi", listOf(unclosed), AI_OUTPUT, 0, false))
+        // SO-P2-03 & SO-P3-05: Android lorebook export syncs camelCase globals + useProbability:true
+        val imported =
+            com.barroute.engine.cardio.StCodec.lore(
+                Json.parseToJsonElement(
+                        """{"name":"B","scanDepth":4,"tokenBudget":2048,"recursiveScanning":true,"entries":[{"uid":1,"key":["k"],"content":"v","useProbability":false,"probability":30}]}"""
+                    )
+                    .jsonObject
+            )
+        val edited =
+            imported.copy(
+                scanDepth = 10,
+                tokenBudget = 4096,
+                recursiveScanning = false,
+                entries = imported.entries.map { it.copy(probability = 50) },
+            )
+        val exported = com.barroute.engine.cardio.StCodec.export(edited)
+        assertEquals(10, exported["scanDepth"]?.jsonPrimitive?.int)
+        assertEquals(4096, exported["tokenBudget"]?.jsonPrimitive?.int)
+        assertEquals(false, exported["recursiveScanning"]?.jsonPrimitive?.boolean)
+        assertEquals(true, exported["entries"]?.jsonArray?.get(0)?.jsonObject?.get("useProbability")?.jsonPrimitive?.boolean)
+        // BF1-P1-03: STRICT + assistantPrefill with trailing ASSISTANT must not emit consecutive ASSISTANT
+        val card = CharacterCard(id = "c", name = "凌夜", createdAt = 0, updatedAt = 0)
+        val persona = Persona("p", "玩家", isDefault = true, updatedAt = 0)
+        val preset =
+            PromptPreset(
+                "pr",
+                "P",
+                blocks =
+                    listOf(
+                        PromptBlock("main", "M", MessageRole.SYSTEM, "SYS", true, PromptBlockMarker.MAIN),
+                        PromptBlock("hist", "H", MessageRole.SYSTEM, "", true, PromptBlockMarker.CHAT_HISTORY),
+                    ),
+                generationSettings =
+                    GenerationSettings(
+                        postProcessing = PromptPostProcessing.STRICT,
+                        assistantPrefill = "<think>",
+                    ),
+                isDefault = true,
+                updatedAt = 0,
+            )
+        val chat = ChatSession(id = "h", characterId = "c", title = "t", activeLeafNodeId = "n1", createdAt = 0, updatedAt = 0)
+        val msgs = listOf(MessageNode("n1", "h", null, 0, MessageRole.ASSISTANT, "凌夜", content = "开场", createdAt = 0, updatedAt = 0))
+        val prof = ConnectionProfile("cp", "CP", ProviderType.CLAUDE, "https://api.anthropic.com", createdAt = 0, updatedAt = 0)
+        val assembled =
+            com.barroute.engine.pipeline.PromptPipeline.assemble(
+                com.barroute.engine.pipeline.PromptAssemblyInput(card, persona, preset, chat, msgs, emptyList(), emptyList(), emptyMap(), prof)
+            )
+        assembled.messages.zipWithNext().forEach { (a, b) ->
+            assertFalse("consecutive ASSISTANT found", a.role == MessageRole.ASSISTANT && b.role == MessageRole.ASSISTANT)
+        }
+    }
 }

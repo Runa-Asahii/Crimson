@@ -44,6 +44,7 @@ object LorebookEngine {
                     val buffer = extra.joinToString("\n")
                     val before = extra.size
                     val scanCache = HashMap<Int, String>()
+                    val uidCounts = ordered.groupingBy { it.value.uid }.eachCount()
                     for ((idx, e) in ordered) {
                         if (
                             !e.enabled ||
@@ -52,7 +53,9 @@ object LorebookEngine {
                                 (step > 0 && e.excludeRecursion)
                         )
                             continue
-                        val stateId = "${book.id}/${e.uid}"
+                        val stateId =
+                            if ((uidCounts[e.uid] ?: 0) > 1) "${book.id}/${e.uid}#$idx"
+                            else "${book.id}/${e.uid}"
                         val rawAge = next[stateId]?.let { turn - it }
                         val age =
                             if (rawAge != null && rawAge < 0) {
@@ -77,6 +80,9 @@ object LorebookEngine {
                             if (k.isBlank()) return false
                             return runCatching {
                                     val parsed = RegexEngine.parseLiteral(k)
+                                    if (parsed == null && !e.useRegex && !e.matchWholeWords) {
+                                        return@runCatching text.contains(k, ignoreCase = !e.caseSensitive)
+                                    }
                                     val compiled =
                                         when {
                                             parsed != null -> RegexEngine.compile(k)

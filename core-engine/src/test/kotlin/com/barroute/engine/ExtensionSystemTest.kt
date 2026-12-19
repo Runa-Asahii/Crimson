@@ -29,6 +29,14 @@ class ExtensionSystemTest {
             gl.candidateArchiveUrls.first().contains("/-/archive/v3.2/JS-Slash-Runner-v3.2.zip")
         )
 
+        val gitee = ExtensionManifestParser.resolveGitUrl("https://gitee.com/demo/st-ext.git")
+        assertEquals("st-ext", gitee.slug)
+        assertTrue(gitee.candidateArchiveUrls.any { it.contains("gitee.com/demo/st-ext/repository/archive/") })
+
+        val gitcode = ExtensionManifestParser.resolveGitUrl("https://gitcode.com/demo/st-ext")
+        assertEquals("st-ext", gitcode.slug)
+        assertTrue(gitcode.candidateArchiveUrls.any { it.contains("gitcode.com/demo/st-ext/") && it.endsWith(".zip") })
+
         val manifest =
             ExtensionManifestParser.parseManifest(
                 """{"display_name":"JS-Slash-Runner","js":"dist/index.js","css":"dist/style.css","author":"n0vi028","version":"3.1.0","loading_order":50}""",

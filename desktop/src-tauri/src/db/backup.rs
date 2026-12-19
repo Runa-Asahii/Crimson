@@ -18,7 +18,7 @@ pub fn export(store:&Store,include:bool)->Result<Vec<u8>>{
  let mut d=store.data();let mut files=BTreeMap::new();
  for (r,p) in media::portable(&store.root,&mut d)?{files.insert(r,fs::read(p)?);}
  let keys=prefs::strip(&mut d,include,true)?;
- for key in &prefs::LOCAL[..4]{d["prefs"].as_object_mut().unwrap().remove(*key);}
+ for key in prefs::BACKUP_STRIP_LOCAL{d["prefs"].as_object_mut().unwrap().remove(key);}
  for(t,k,_)in TABLES{files.insert(format!("{t}.json"),serde_json::to_vec(&d[k])?);}
  files.insert("preferences.json".into(),serde_json::to_vec(&d["prefs"])?);
  files.insert("manifest.json".into(),serde_json::to_vec(&json!({"schema":1,"timestamp":now(),"plainKeys":include}))?);
@@ -39,7 +39,51 @@ pub fn restore(store:&Store,bytes:&[u8])->Result<()>{
  let staging=tempfile::tempdir_in(&store.root)?;
  for(path,content)in &files{if path.contains('/'){super::super::sync::protocol::relative(path)?;media::write(staging.path(),path,content)?;}}
  media::restore_paths(staging.path(),&mut d.clone())?;
- store.edit(|local|{ensure!(!store.busy());prefs::keep(&local["prefs"],&mut d["prefs"]);
- for(path,content)in &files{if path.contains('/'){media::write(&store.root,path,content)?;}}
- media::restore_paths(&store.root,&mut d)?;*local=d;Ok(())})
+ let ext_backup_root=tempfile::tempdir_in(&store.root)?;
+ let mut backed_up_slugs:Vec<String>=vec![];
+ let mut created_slugs:Vec<String>=vec![];
+ let mut ext_slugs:HashSet<String>=HashSet::new();
+ for path in files.keys(){
+  if let Some(rest)=path.strip_prefix("extensions/"){
+   if let Some((slug,_))=rest.split_once('/'){if !slug.is_empty(){ext_slugs.insert(slug.to_owned());}}
+  }
+ }
+ let res=store.edit(|local|{
+  ensure!(!store.busy());prefs::keep(&local["prefs"],&mut d["prefs"]);
+  for slug in &ext_slugs{
+   let dst=media::inside(&store.root,&format!("extensions/{slug}"))?;
+   let bak=ext_backup_root.path().join(slug);
+   if dst.exists(){
+    fs::rename(&dst,&bak)?;
+    backed_up_slugs.push(slug.clone());
+   }else{
+    created_slugs.push(slug.clone());
+   }
+  }
+  let write_res=(||->Result<()>{
+   for(path,content)in &files{if path.contains('/'){media::write(&store.root,path,content)?;}}
+   media::restore_paths(&store.root,&mut d)?;
+   Ok(())
+  })();
+  if let Err(e)=write_res{
+   for slug in &created_slugs{if let Ok(dst)=media::inside(&store.root,&format!("extensions/{slug}")){let _=fs::remove_dir_all(dst);}}
+   for slug in &backed_up_slugs{
+    if let Ok(dst)=media::inside(&store.root,&format!("extensions/{slug}")){let _=fs::remove_dir_all(&dst);let _=fs::rename(ext_backup_root.path().join(slug),dst);}
+   }
+   return Err(e);
+  }
+  *local=d;Ok(())
+ });
+ if res.is_err(){
+  for slug in &created_slugs{if let Ok(dst)=media::inside(&store.root,&format!("extensions/{slug}")){let _=fs::remove_dir_all(dst);}}
+  for slug in &backed_up_slugs{
+   let bak=ext_backup_root.path().join(slug);
+   if bak.exists(){if let Ok(dst)=media::inside(&store.root,&format!("extensions/{slug}")){let _=fs::remove_dir_all(&dst);let _=fs::rename(bak,dst);}}
+  }
+  if backed_up_slugs.iter().any(|slug|ext_backup_root.path().join(slug).exists()){
+   let kept=ext_backup_root.keep();
+   eprintln!("扩展回滚未完成，旧扩展已保留在 {}",kept.display());
+  }
+ }
+ res
 }

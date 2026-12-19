@@ -74,5 +74,13 @@ class MacroEngineTest {
         assertEquals("10/10", m.expand("{{ setvar :: hp ::10 }}{{ getvar :: hp }}/{{ getglobalvar :: hp }}"))
         assertEquals("ok", m.expand("{{ setglobalvar :: mood ::ok }}{{ getglobalvar :: mood }}"))
         assertTrue(m.expand("{{ pick :: red :: blue }}") in listOf("red", "blue"))
+        // Regression for [RE-P1-03] & [RE-P3-02]: extreme exponents & dice offset clamp must not OOM or overflow
+        assertEquals("", m.expand("{{addvar::big::1e50000000}}"))
+        assertTrue(m.variables["big"].orEmpty().isNotEmpty())
+        assertEquals("", m.expand("{{addvar::tiny::1e-50000000}}"))
+        assertTrue(m.variables["tiny"].orEmpty().isNotEmpty())
+        assertEquals("", m.expand("{{setvar::mix::1e10000000}}{{addvar::mix::1}}"))
+        assertTrue(m.variables["mix"].orEmpty().isNotEmpty())
+        assertTrue(m.expand("{{roll:1d6+9223372036854775807}}").toLong() in 1_000_000_001L..1_000_000_006L)
     }
 }

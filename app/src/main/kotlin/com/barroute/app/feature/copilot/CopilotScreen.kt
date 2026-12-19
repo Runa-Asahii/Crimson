@@ -90,7 +90,7 @@ fun Ui.CopilotScreen(route: CopilotHub) {
             var status by remember { mutableStateOf("") }
             var fallback by remember { mutableStateOf(false) }
             var values by remember { mutableStateOf(mapOf<String, String>()) }
-            val fields = Copilot.fields.getValue(tool)
+            val fields = Copilot.fields[tool].orEmpty()
             val clip = LocalClipboardManager.current
             if (tool == "连线医生") {
                 Pick(

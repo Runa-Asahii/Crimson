@@ -10,6 +10,7 @@ pub async fn command(store:&db::Store,op:&str,v:&V)->Result<V>{
  "net.image"=>{let d=store.data();let req_id=s(&v["id"]);
  let mut p=if req_id=="__public_flux__"{json!({"type":"PUBLIC_FLUX"})}
   else if req_id=="__reuse__"{json!({"type":"AUTO_REUSE_CHAT"})}
+  else if req_id.is_empty(){V::Null}
   else{engine::active(&d["prefs"],"imageProfiles",&v["id"]).clone()};
  if p.is_null()||p["type"]=="AUTO_REUSE_CHAT"{
   let chat=engine::active(&d,"profiles",&v["connection"]).clone();

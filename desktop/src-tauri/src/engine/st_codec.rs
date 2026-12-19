@@ -68,7 +68,10 @@ pub fn lore(o:&V)->V{
  e["selectiveLogic"]=json!(LOGIC.iter().find(|p|p.eq_ignore_ascii_case(s(&a["selectiveLogic"]))).copied().unwrap_or(LOGIC[num(&a["selectiveLogic"],0).clamp(0,3)as usize]));
  e["role"]=json!(role(&a["role"]));
  let sd_raw=if a.get("scanDepth").is_some()&&!a["scanDepth"].is_null(){&a["scanDepth"]}else{&a["scan_depth"]};
- e["scanDepth"]=json!((num(sd_raw,-1)>=0).then(||num(sd_raw,0)));entries.push(e)}
+ e["scanDepth"]=json!((num(sd_raw,-1)>=0).then(||num(sd_raw,0)));
+ let use_prob=a.get("useProbability").and_then(V::as_bool).or_else(||a.get("use_probability").and_then(V::as_bool));
+ if use_prob==Some(false){e["probability"]=json!(100);}
+ entries.push(e)}
  book["entries"]=json!(entries);book
 }
 pub fn script(o:&V,scope:V)->V{
@@ -83,17 +86,25 @@ pub fn export(k:&str,v:&V)->V{
  let mut o=raw(v);if !v["name"].is_null(){o["name"]=v["name"].clone();}
  match k{
  "scripts"=>{merge(&mut o,v);if let Some(m)=o.as_object_mut(){m.remove("rawExtensionsJson");m.remove("scopedCharacterId");}o["placement"]=json!(list(&v["placement"]).iter().filter_map(|x|PL.iter().position(|p|p==&s(x))).collect::<Vec<_>>())},
- "books"=>{let mut entries=vec![];let mut seen_uids=HashSet::new();let mut next_uid=0i64;
+ "books"=>{let mut entries=vec![];let existing_uids:HashSet<i64>=list(&v["entries"]).iter().filter_map(|e|e["uid"].as_i64()).collect();let mut seen_uids=HashSet::new();let mut next_uid=0i64;
  for e in list(&v["entries"]){
-  let mut uid_val=num(&e["uid"],next_uid);while !seen_uids.insert(uid_val){uid_val+=1;}next_uid=uid_val+1;
+  let raw_uid=num(&e["uid"],next_uid);
+  let mut uid_val=if !seen_uids.contains(&raw_uid){raw_uid}else{next_uid};
+  while seen_uids.contains(&uid_val)||(uid_val!=raw_uid&&existing_uids.contains(&uid_val)){uid_val=if uid_val==i64::MAX{0}else{uid_val+1};}
+  seen_uids.insert(uid_val);next_uid=if uid_val==i64::MAX{0}else{uid_val+1};
   let mut x=rows(&o["entries"]).into_iter().find(|y|y["uid"]==e["uid"]||y["id"]==e["uid"]).cloned().unwrap_or(json!({}));
   merge(&mut x,e);
+  if e["scanDepth"].is_null(){if let Some(m)=x.as_object_mut(){m.remove("scan_depth");}}else{x["scan_depth"]=e["scanDepth"].clone();}
+  if num(&e["probability"],100)<100{x["useProbability"]=json!(true);x["use_probability"]=json!(true);}
   let role_int=match s(&e["role"]){"USER"=>1,"ASSISTANT"=>2,_=>0};
   merge(&mut x,&json!({"uid":uid_val,"id":uid_val,"key":e["keys"],"keysecondary":e["secondaryKeys"],"disable":!b(&e["enabled"]),"insertion_order":e["order"],"position":POS.iter().position(|p|p==&s(&e["position"])),"selectiveLogic":LOGIC.iter().position(|p|p==&s(&e["selectiveLogic"])),"role":role_int}));
   let x_vals=x.clone();
-  if let (Some(ext),Some(xo))=(x["extensions"].as_object_mut(),x_vals.as_object()){for(ek,ev)in xo{if ek!="extensions"&&ext.contains_key(ek){ext.insert(ek.clone(),ev.clone());}}}
+  if let (Some(ext),Some(xo))=(x["extensions"].as_object_mut(),x_vals.as_object()){
+   if e["scanDepth"].is_null(){ext.remove("scan_depth");}else if ext.contains_key("scan_depth"){ext.insert("scan_depth".into(),e["scanDepth"].clone());}
+   for(ek,ev)in xo{if ek!="extensions"&&ext.contains_key(ek){ext.insert(ek.clone(),ev.clone());}}
+  }
   entries.push(x)
- }o["entries"]=json!(entries);for key in ["description","tokenBudget","scanDepth","recursiveScanning","maxRecursionSteps"]{o[key]=v[key].clone()}},
+ }o["entries"]=json!(entries);for key in ["description","tokenBudget","scanDepth","recursiveScanning","maxRecursionSteps"]{o[key]=v[key].clone();let snake=alias(key);if snake!=key{o[snake]=v[key].clone();}}},
  _=>{if let Some(map)=v["generationSettings"].as_object(){for(key,val)in map{o[alias(key)]=if key=="postProcessing"{json!(match s(val){"SINGLE_USER"=>"single","STRICT"=>"strict","SEMI_STRICT"=>"semi","MERGE_CONSECUTIVE"=>"merge",_=>"none"})}else{val.clone()}}}
  let mut prompts=vec![];let mut order=vec![];for p in list(&v["blocks"]){let mut x=rows(&o["prompts"]).into_iter().find(|y|y["identifier"]==p["identifier"]).cloned().unwrap_or(json!({}));merge(&mut x,&json!({"identifier":p["identifier"],"name":p["name"],"content":p["content"],"role":s(&p["role"]).to_lowercase(),"marker":p["marker"]!="NONE","injection_depth":p["injectionDepth"],"injection_position":(p["injectionPosition"]=="IN_CHAT_DEPTH")as i32,"forbid_overrides":p["forbidOverrides"]}));prompts.push(x);order.push(json!({"identifier":p["identifier"],"enabled":p["enabled"]}))}
  o["prompts"]=json!(prompts);o["prompt_order"]=json!([{"character_id":100001,"order":order}]);}

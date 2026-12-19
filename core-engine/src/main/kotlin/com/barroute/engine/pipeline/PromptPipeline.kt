@@ -165,7 +165,8 @@ object PromptPipeline {
         val history: Boolean = false,
     )
 
-    private fun cleanContent(raw: String): String = RegexEngine.splitOptions(raw).first
+    private val thinkBlockRe = Regex("""(?is)<think\b[^>]*>.*?</think\s*>""")
+    private fun cleanContent(raw: String): String = RegexEngine.splitOptions(raw.replace(thinkBlockRe, "")).first
 
     fun macros(i: PromptAssemblyInput): MacroEngine {
         val c = i.character
@@ -400,9 +401,9 @@ object PromptPipeline {
             expanded.mapNotNull { p ->
                 val text =
                     p.placement?.let {
-                        RegexEngine.apply(p.msg.content, scripts, it, p.depth, true, regexMacros)
+                        RegexEngine.apply(p.msg.content, scripts, it, p.depth, true, regexMacros, engine)
                     } ?: p.msg.content
-                if (text.isBlank()) null
+                if (text.isBlank() && p.msg.imagePaths.isEmpty()) null
                 else
                     p.history to
                         InspectionBlock(
@@ -435,9 +436,15 @@ object PromptPipeline {
                 render(messages, i.connectionProfile.instructTemplateId, expandedPrefill)
             else null
         val final =
-            if (!textMode && expandedPrefill.isNotEmpty())
-                messages + LlmMessage(ASSISTANT, expandedPrefill)
-            else messages
+            if (!textMode && expandedPrefill.isNotEmpty()) {
+                if (g.postProcessing != PromptPostProcessing.NONE && messages.lastOrNull()?.role == ASSISTANT) {
+                    val last = messages.last()
+                    val merged = if (last.content.isEmpty()) expandedPrefill else "${last.content}\n\n$expandedPrefill"
+                    messages.dropLast(1) + last.copy(content = merged)
+                } else {
+                    messages + LlmMessage(ASSISTANT, expandedPrefill)
+                }
+            } else messages
         return AssembledPrompt(
             final,
             raw,

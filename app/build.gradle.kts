@@ -16,11 +16,33 @@ android {
         versionCode = 5
         versionName = "1.3.2"
     }
+    val crimsonKeystore: String? = System.getenv("CRIMSON_KEYSTORE")?.takeIf { it.isNotBlank() }
+    signingConfigs {
+        if (crimsonKeystore != null) {
+            create("release") {
+                storeFile = file(crimsonKeystore)
+                storePassword = System.getenv("CRIMSON_STORE_PASS")
+                keyAlias = System.getenv("CRIMSON_KEY_ALIAS")?.takeIf { it.isNotBlank() } ?: "crimson"
+                keyPassword = System.getenv("CRIMSON_KEY_PASS")
+            }
+        }
+    }
+    buildTypes {
+        release {
+            isMinifyEnabled = false
+            if (crimsonKeystore != null) {
+                signingConfig = signingConfigs.getByName("release")
+            }
+        }
+    }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    buildFeatures { compose = true }
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
     testOptions { unitTests.isIncludeAndroidResources = true }
 }
 

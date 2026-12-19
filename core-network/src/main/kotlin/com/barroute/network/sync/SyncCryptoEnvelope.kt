@@ -26,6 +26,14 @@ object SyncCryptoEnvelope {
     fun bytes(s:String):ByteArray=Base64.getDecoder().decode(s)
     fun hex(data:ByteArray)=data.joinToString(""){"%02x".format(it)}
     fun sha(data:ByteArray)=hex(MessageDigest.getInstance("SHA-256").digest(data))
+    fun sha(file:java.io.File):String{
+        val md=MessageDigest.getInstance("SHA-256")
+        file.inputStream().buffered(64*1024).use{ins->
+            val buf=ByteArray(64*1024)
+            while(true){val n=ins.read(buf);if(n<0)break;md.update(buf,0,n)}
+        }
+        return hex(md.digest())
+    }
     fun hmac(key:ByteArray,data:ByteArray):ByteArray=Mac.getInstance("HmacSHA256").run{init(SecretKeySpec(key,"HmacSHA256"));doFinal(data)}
     fun proof(key:ByteArray,msg:String)=encode64(hmac(key,msg.toByteArray()))
     fun verify(key:ByteArray,msg:String,sig:String){require(MessageDigest.isEqual(hmac(key,msg.toByteArray()),bytes(sig)))}

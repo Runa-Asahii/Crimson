@@ -80,17 +80,73 @@ class ThinkTagStreamParser {
 
 object SseParser {
     private const val MAX_FRAME_CHARS = 8 * 1024 * 1024
+    private const val MAX_LINE_BYTES = 1024 * 1024L
+    private const val MAX_STREAM_BYTES = 32 * 1024 * 1024L
+
+    private fun readBoundedLine(source: BufferedSource, remaining: Long): Pair<String?, Long> {
+        if (source.exhausted()) return null to 0L
+        val cap = minOf(MAX_LINE_BYTES, remaining)
+        val nl = source.indexOf('\n'.code.toByte(), 0L, cap + 1L)
+        if (nl >= 0L) {
+            val raw = source.readUtf8(nl)
+            source.skip(1L) // skip '\n'
+            val clean = if (raw.endsWith('\r')) raw.substring(0, raw.length - 1) else raw
+            return clean to (nl + 1L)
+        }
+        if (source.buffer.size <= cap && source.request(cap + 1L).not()) {
+            val size = source.buffer.size
+            val raw = source.readUtf8(size)
+            val clean = if (raw.endsWith('\r')) raw.substring(0, raw.length - 1) else raw
+            return clean to size
+        }
+        throw IllegalArgumentException("SSE 单行或流体积超出安全上限")
+    }
 
     fun frames(source: BufferedSource): Sequence<String> = sequence {
         val data = mutableListOf<String>()
         var dataChars = 0
+        var totalBytes = 0L
+        var braceDepth = 0
+        var inString = false
+        var escaped = false
+        fun resetFrame() {
+            data.clear()
+            dataChars = 0
+            braceDepth = 0
+            inString = false
+            escaped = false
+        }
+        fun advanceJsonDepth(s: String) {
+            for (ch in s) {
+                if (escaped) { escaped = false; continue }
+                if (inString) {
+                    if (ch == '\\') escaped = true
+                    else if (ch == '"') inString = false
+                } else {
+                    when (ch) {
+                        '"' -> inString = true
+                        '{', '[' -> braceDepth++
+                        '}', ']' -> if (braceDepth > 0) braceDepth--
+                    }
+                }
+            }
+        }
         while (true) {
-            val line = source.readUtf8Line()
+            if (source.exhausted()) {
+                if (data.isNotEmpty()) {
+                    yield(data.joinToString("\n"))
+                    resetFrame()
+                }
+                break
+            }
+            val remaining = MAX_STREAM_BYTES - totalBytes
+            if (remaining <= 0L) throw IllegalArgumentException("SSE 流体积超出 32MB 安全上限")
+            val (line, consumed) = readBoundedLine(source, remaining)
+            totalBytes += consumed
             if (line == null || line.isBlank()) {
                 if (data.isNotEmpty()) {
                     yield(data.joinToString("\n"))
-                    data.clear()
-                    dataChars = 0
+                    resetFrame()
                 }
                 if (line == null) break
             } else if (line.startsWith(":")) {
@@ -102,17 +158,19 @@ object SseParser {
                 val trimmed = payload.trim()
                 if (
                     data.isNotEmpty() &&
-                        (trimmed == "[DONE]" ||
-                            trimmed.startsWith("{") ||
-                            data.joinToString("\n").safeObj() != null)
+                        (trimmed == "[DONE]" || (trimmed.startsWith("{") && braceDepth == 0))
                 ) {
                     yield(data.joinToString("\n"))
-                    data.clear()
-                    dataChars = 0
+                    resetFrame()
+                }
+                if (trimmed == "[DONE]") {
+                    yield("[DONE]")
+                    continue
                 }
                 if (dataChars + payload.length <= MAX_FRAME_CHARS) {
                     data += payload
                     dataChars += payload.length
+                    advanceJsonDepth(payload)
                 }
             } else if (line.trimStart().startsWith("{")) {
                 yield(line)

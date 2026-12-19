@@ -2,6 +2,7 @@ package com.barroute.data.repository
 
 import com.barroute.data.db.Library
 import com.barroute.data.prefs.PreferencesState
+import com.barroute.data.prefs.migrateIfNeeded
 import com.barroute.engine.cardio.entry
 import com.barroute.engine.cardio.safeEntry
 import com.barroute.engine.extensions.ExtensionManifestParser
@@ -152,6 +153,7 @@ class BackupRepository @Inject constructor(private val repo: Repository) {
                 val safePrefs =
                     prefs.copy(
                         syncDeviceId="",syncDeviceName="",syncServerEnabled=false,syncPort=47292,
+                        autoCheckAppUpdates=false,ignoredUpdateVersion="",lastUpdateCheckAt=0,lastNotifiedUpdateVersion="",
                         fontPath = prefs.fontPath?.let(::register),
                         globalBgPath = prefs.globalBgPath?.let(::register),
                         imageProfiles =
@@ -262,7 +264,7 @@ class BackupRepository @Inject constructor(private val repo: Repository) {
                 }
                 require(tables.getValue("manifest.json").obj().num("schema") == 1)
                 val keys = decode<Map<String, String?>>(tables["keys.json"] ?: "{}")
-                val prefs = decode<PreferencesState>(tables.getValue("preferences.json"))
+                val prefs = decode<PreferencesState>(tables.getValue("preferences.json")).migrateIfNeeded()
                 val font = prefs.fontPath?.let(::media)
                 val globalBg = prefs.globalBgPath?.let(::media)
                 val restoredImageProfiles =
@@ -310,24 +312,32 @@ class BackupRepository @Inject constructor(private val repo: Repository) {
                                     srcDir.isDirectory &&
                                         dstDir.canonicalFile.toPath().parent == extRootCanon
                                 ) {
-                                    if (dstDir.exists()) {
+                                    if (dstDir.exists() && dstDir !in rollbackBackups) {
                                         val bak = File(extRoot, ".bak_${slug}_${newId()}")
                                         check(dstDir.renameTo(bak)) { "无法暂存旧扩展目录：$slug" }
                                         rollbackBackups[dstDir] = bak
                                     }
+                                    movedNewDirs += dstDir
                                     if (!srcDir.renameTo(dstDir)) {
                                         srcDir.copyRecursively(dstDir, overwrite = true)
                                     }
-                                    movedNewDirs += dstDir
+                                    ext.copy(localDir = dstDir.path)
+                                } else if (dstDir.canonicalFile.toPath().parent == extRootCanon) {
+                                    // 空扩展目录（ZIP 内无文件条目）也需落地目录并转为绝对路径
+                                    dstDir.mkdirs()
                                     ext.copy(localDir = dstDir.path)
                                 } else ext
                             } else ext
                         }
+                    val hasKeysFile = "keys.json" in tables
                     repo.update {
                         restored.copy(
                             profiles =
                                 restored.profiles.map {
-                                    it.copy(encryptedApiKey = repo.crypto.encrypt(keys[it.id]))
+                                    it.copy(
+                                        encryptedApiKey = repo.crypto.encrypt(keys[it.id]),
+                                        extraHeaders = if (hasKeysFile) it.extraHeaders else emptyMap(),
+                                    )
                                 }
                         )
                     }
@@ -339,6 +349,10 @@ class BackupRepository @Inject constructor(private val repo: Repository) {
                             syncPort = it.syncPort,
                             ready = it.ready,
                             notificationAsked = it.notificationAsked,
+                            autoCheckAppUpdates = it.autoCheckAppUpdates,
+                            ignoredUpdateVersion = it.ignoredUpdateVersion,
+                            lastUpdateCheckAt = it.lastUpdateCheckAt,
+                            lastNotifiedUpdateVersion = it.lastNotifiedUpdateVersion,
                             fontPath = font,
                             globalBgPath = globalBg,
                             imageProfiles = restoredImageProfiles,

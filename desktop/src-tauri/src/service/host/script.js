@@ -14,10 +14,12 @@ export const characters = [];
 export const this_chid = 0;
 export let name1 = h.userName;
 export let name2 = h.charName;
+const prevCtx = h.onContextChange;
 h.onContextChange = () => {
   name1 = h.userName;
   name2 = h.charName;
   characters.splice(0, characters.length, ...(h.charName ? [{ name: h.charName }] : []));
+  if (typeof prevCtx === 'function') prevCtx();
 };
 export const main_api = 'openai';
 export function getRequestHeaders() { return { 'Content-Type': 'application/json' }; }

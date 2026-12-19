@@ -57,6 +57,7 @@ constructor(
     companion object {
         private val styleBlockRe = Regex("""(?is)<style\b[^>]*>.*?</style>""")
         private val scriptBlockRe = Regex("""(?is)<script\b[^>]*>.*?</script>""")
+        private val thinkBlockRe = Regex("""(?is)<think\b[^>]*>.*?</think\s*>""")
         private val dialogueRe = Regex("“([^”]+)”|「([^」]+)」|\"([^\"\\n]+)\"")
         private val htmlTagRe = Regex("""<[^>]+>""")
         private val markdownNoiseRe = Regex("""[*_`~#>\[\]]+""")
@@ -64,7 +65,7 @@ constructor(
 
         fun prepareText(raw: String, dialogueOnly: Boolean): String {
             val noTags =
-                RegexEngine.splitDrawTags(RegexEngine.splitOptions(raw).first)
+                RegexEngine.splitDrawTags(RegexEngine.splitOptions(raw.replace(thinkBlockRe, " ")).first)
                     .first
                     .replace(styleBlockRe, " ")
                     .replace(scriptBlockRe, " ")
@@ -121,13 +122,15 @@ constructor(
         }
     }
 
+    private var currentAudioFile: File? = null
+
     private fun initAndroidTts() {
         if (ttsInitializing) return
         ttsInitializing = true
         var created: TextToSpeech? = null
         created =
             TextToSpeech(context) { status ->
-                scope.launch {
+                scope.launch(Dispatchers.Main) {
                     ttsInitializing = false
                     val ok = status == TextToSpeech.SUCCESS
                     if (!ok) {
@@ -231,6 +234,7 @@ constructor(
         var mp: MediaPlayer? = null
         try {
             releasePlayer()
+            currentAudioFile = tmpFile
             mp =
                 MediaPlayer().apply {
                     setDataSource(tmpFile.path)
@@ -276,12 +280,15 @@ constructor(
     private fun releasePlayer() {
         val old = player
         player = null
+        val oldFile = currentAudioFile
+        currentAudioFile = null
         if (old != null) {
             runCatching {
                 if (old.isPlaying) old.stop()
             }
             runCatching { old.release() }
         }
+        oldFile?.delete()
     }
 
     private fun stopInternal() {

@@ -228,7 +228,7 @@ fun Ui.ConnectionEditor(initial: ConnectionProfile, dismiss: () -> Unit) {
         val host = uri?.host
         if (
             host.isNullOrBlank() ||
-                uri.scheme !in listOf("https", "http") ||
+                uri.scheme?.lowercase() !in listOf("https", "http") ||
                 uri.userInfo != null ||
                 host.endsWith(".x", ignoreCase = true)
         ) {

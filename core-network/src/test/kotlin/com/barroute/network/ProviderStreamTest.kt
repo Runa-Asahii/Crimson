@@ -434,4 +434,66 @@ class ProviderStreamTest {
             )
         }
     }
+
+    @Test
+    fun redteamSseKeyAndOllamaGuards() = runBlocking {
+        // BF3-P2-01: bounded single line throws cleanly instead of OOM, and 5000 data lines complete linearly
+        val hugeLine = okio.Buffer().writeUtf8("data: " + "a".repeat(2 * 1024 * 1024))
+        assertThrows(IllegalArgumentException::class.java) {
+            SseParser.frames(hugeLine).toList()
+        }
+        val manyLines = okio.Buffer().writeUtf8("data: x\n".repeat(5000) + "\n")
+        assertEquals(1, SseParser.frames(manyLines).toList().size)
+        // SO-P2-06: multi-line pretty-printed SSE JSON with inner standalone `{` line
+        val pretty =
+            okio.Buffer().writeUtf8(
+                "data: {\n" +
+                    "data:   \"candidates\": [\n" +
+                    "data:     {\n" +
+                    "data:       \"content\": {\"parts\": [{\"text\": \"Hello\"}]}\n" +
+                    "data:     }\n" +
+                    "data:   ]\n" +
+                    "data: }\n\n"
+            )
+        val prettyFrames = SseParser.frames(pretty).toList()
+        assertEquals(1, prettyFrames.size)
+        assertTrue(prettyFrames[0].contains("\"Hello\""))
+
+        // BF3-P2-03: malformed API key with newline must not leak raw key in exception message
+        MockWebServer().use { server ->
+            server.start()
+            val claudeResult =
+                runCatching {
+                    providers
+                        .getValue(CLAUDE)
+                        .streamGenerate(
+                            profile(CLAUDE, server.url("/").toString()),
+                            "sk-ant-secret\n123",
+                            prompt,
+                            GenerationSettings(),
+                        )
+                        .toList()
+                }
+            val errMsg =
+                claudeResult.exceptionOrNull()?.message
+                    ?: claudeResult.getOrNull()?.filterIsInstance<StreamEvent.Error>()?.firstOrNull()?.error?.toString()
+            assertNotNull("malformed API key must fail", errMsg)
+            assertFalse("error must not echo API key: $errMsg", errMsg.orEmpty().contains("sk-ant-secret"))
+
+            // BF4-P2-05: Ollama baseUrl ending with /api must not produce /api/api/chat
+            server.enqueue(MockResponse().setBody("""{"message":{"content":"ok"}}"""))
+            val ollamaOut =
+                providers
+                    .getValue(OLLAMA)
+                    .streamGenerate(
+                        profile(OLLAMA, server.url("/api").toString()),
+                        null,
+                        prompt,
+                        GenerationSettings(stream = false),
+                    )
+                    .toList()
+            assertTrue(ollamaOut.any { it is StreamEvent.ContentDelta && it.text == "ok" })
+            assertEquals("/api/chat", server.takeRequest().path)
+        }
+    }
 }

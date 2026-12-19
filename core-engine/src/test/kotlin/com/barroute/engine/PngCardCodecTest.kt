@@ -89,6 +89,10 @@ class PngCardCodecTest {
         assertArrayEquals(cover, second.files.getValue("assets/icon/main.png"))
         assertEquals(CardCodec.export(first), CardCodec.export(second))
         assertTrue(runCatching { safeEntry("assets/../x") }.isFailure)
+        for (bad in listOf("CON.txt", "extensions/a/nul", "media/foo.", "media/foo ", "media/a*b", "media/x\u0001y")) {
+            assertTrue("$bad 应被 safeEntry 拒绝", runCatching { safeEntry(bad) }.isFailure)
+        }
+        assertEquals("extensions/ok/main.js", safeEntry("extensions/ok/main.js"))
     }
 
     @Test

@@ -50,6 +50,13 @@ impl<'a> Link<'a>{
  let _guard=self.sync.gate.lock().await;let store=&self.sync.store;ensure!(!store.busy(),"GENERATION_IN_PROGRESS");
  let since=if auto{(self.p.last_sync_at-120000).max(0)}else{0};
  let start=now();let other=self.request(Method::GET,&format!("manifest?since={since}"),V::Null,None).await?;
+ // 仅在 HMAC + AES-GCM 校验通过的远端响应成功后，才持久化候选 DHCP 地址
+ if let Ok(mut saved)=self.sync.peer(&self.p.device_id){
+  if saved.last_host!=self.p.last_host||saved.last_port!=self.p.last_port{
+   saved.last_host=self.p.last_host.clone();saved.last_port=self.p.last_port;
+   let _=self.sync.store.pair(&saved);
+  }
+ }
  ensure!(!b(&other["isGenerating"]),"GENERATION_IN_PROGRESS");
  let mut here=manifest(store,since,self.p)?;let keys=self.p.sync_include_keys&&b(&other["includeKeys"]);let prefs=self.p.sync_include_prefs&&b(&other["includePrefs"]);
  let mut got=0;let mut sent=0;
@@ -72,7 +79,14 @@ impl<'a> Link<'a>{
  let mut due=Some(tokio::time::Instant::now());let mut tick=tokio::time::interval(tokio::time::Duration::from_millis(100));
  loop{tokio::select!{
  _=tick.tick()=>{if due.is_some_and(|t|t<=tokio::time::Instant::now())&&!self.sync.store.busy(){
- let peer=self.sync.peer(&self.p.device_id)?;ensure!(peer.auto_sync_enabled);
+ let mut peer=self.sync.peer(&self.p.device_id)?;ensure!(peer.auto_sync_enabled);
+ if peer.last_sync_at>0&&now()-peer.last_sync_at>85*86_400_000{
+  self.sync.log("超过 85 天未同步（墓碑可能已过期），已暂停自动合并，请手动选择同步方向");
+  due=None;
+  continue;
+ }
+ // 沿用本连接验证过的候选地址，直到 manifest AES-GCM 双向验证通过后再落盘
+ peer.last_host=self.p.last_host.clone();peer.last_port=self.p.last_port;
  match Link::new(self.sync,&peer)?.run("MERGE",true).await{
   Ok(msg)=>{self.sync.log(&msg);due=None;let _=self.sync.store.changes.send(json!({"type":"refresh"}));},
   Err(e) if e.to_string()=="GENERATION_IN_PROGRESS"=>{due=Some(tokio::time::Instant::now()+tokio::time::Duration::from_millis(1500));},

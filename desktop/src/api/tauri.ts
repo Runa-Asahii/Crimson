@@ -17,7 +17,14 @@ export const clone=<T>(v:T):T=>JSON.parse(JSON.stringify(v))
 export const date=(v:number)=>new Date(v).toLocaleString('zh-CN',{hour12:false,month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'})
 export async function media(font=false){const path=await open({filters:[{name:font?'字体':'图像',extensions:font?['ttf','otf']:['png','jpg','jpeg','webp','gif']}]});if(path)return call<string>('lib.media',{path,kind:font?'font':'image'})}
 export async function output(name:string,ext:string){return save({defaultPath:name.replace(/[\\/:*?"<>|]/g,'_')+'.'+ext,filters:[{name:ext.toUpperCase(),extensions:[ext]}]})}
-export async function download(kind:string,row:Row,format='json'){const path=await output(row.name||row.scriptName||row.title||'BarRoute',format);if(path){await call('io.export',{path,format,id:row.id,kind});toast('导出完成')}}
+export async function download(kind:string,row:Row,format='json'){const path=await output(row.name||row.scriptName||row.title||'Crimson',format);if(path){await call('io.export',{path,format,id:row.id,kind});toast('导出完成')}}
 export const dialog=ref<{text:string,resolve:(yes:boolean)=>void}>()
-export function confirmAction(text:string):Promise<boolean>{return new Promise(resolve=>dialog.value={text,resolve:(yes)=>{dialog.value=undefined;resolve(yes)}})}
+const dialogQueue:Array<{text:string,resolve:(yes:boolean)=>void}>=[]
+function showNextDialog(){dialog.value=dialogQueue.shift()}
+export function confirmAction(text:string):Promise<boolean>{
+ return new Promise(resolve=>{
+  const item={text,resolve:(yes:boolean)=>{resolve(yes);showNextDialog()}}
+  if(!dialog.value)dialog.value=item;else dialogQueue.push(item)
+ })
+}
 export function parse(raw:string,def:any={}){try{return JSON.parse(raw)}catch{return def}}

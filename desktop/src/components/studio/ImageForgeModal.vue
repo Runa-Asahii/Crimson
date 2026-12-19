@@ -15,11 +15,26 @@ async function draftPrompt(){
  try{prompt.value=await call<string>('ai.text',{idea:'请只输出一段高质量英文 AI 绘图提示词（逗号分隔，不要解释），描述以下角色或场景：'+(prompt.value||props.card?.name||'神秘旅人')})}finally{drafting.value=false}
 }
 async function pickLocal(){const p=await media(false);if(p)path.value=p}
+function canReuseChat(chat:Row):boolean{
+ if(!chat?.id)return false
+ if(chat.providerType==='GEMINI')return true
+ if(chat.providerType!=='OPENAI_COMPAT')return false
+ try{
+  const h=new URL(String(chat.baseUrl||'')).hostname.toLowerCase()
+  return ['api.siliconflow.cn','api.siliconflow.com','api.openai.com','api.x.ai','api.together.xyz','api.together.ai','api.fireworks.ai','api.novita.ai'].some(d=>h===d||h.endsWith('.'+d))
+ }catch{return false}
+}
 async function generate(){
  const p=l.get('imageProfiles',id.value)
- const needConsent=p.type==='PUBLIC_FLUX'||!p.id||p.type==='AUTO_REUSE_CHAT'
- const consent=needConsent&&await confirmAction('自动通道在当前模型不支持生图时可能使用公共 Flux，提示词将通过外部服务 URL 提交。允许发送吗？')
- if((p.type==='PUBLIC_FLUX'||(!p.id&&!l.d.profiles.length))&&!consent)return
+ const chat=l.active('profiles')
+ const usesPublic=p.type==='PUBLIC_FLUX'||(!p.id&&!canReuseChat(chat))
+ const needConsent=usesPublic||p.type==='AUTO_REUSE_CHAT'||!p.id
+ const consentMsg=!l.p.enablePublicFlux&&usesPublic
+  ?'当前通道将使用公共 Flux 生图（目前处于关闭状态）。确认将自动开启「允许公共生图」，并通过外部服务 URL 提交提示词。继续吗？'
+  :'自动通道在当前模型不支持生图时可能使用公共 Flux，提示词将通过外部服务 URL 提交。允许发送吗？'
+ const consent=needConsent&&await confirmAction(consentMsg)
+ if(usesPublic&&!consent)return
+ if(consent&&!l.p.enablePublicFlux&&usesPublic){await l.patch({enablePublicFlux:true})}
  busy.value=true
  const fullPrompt=style.value?`${prompt.value}, ${style.value}`:prompt.value
  try{path.value=await call('net.image',{id:id.value,prompt:fullPrompt,width:width.value,height:height.value,consent})}finally{busy.value=false}

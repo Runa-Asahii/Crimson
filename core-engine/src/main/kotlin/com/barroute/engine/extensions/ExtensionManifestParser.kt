@@ -65,18 +65,43 @@ object ExtensionManifestParser {
             .ifBlank { "ext_${now()}" }
             .take(64)
 
+    private fun validateSegment(raw: String, label: String): String {
+        val seg = raw.trim()
+        require(seg.isNotEmpty() && seg != "." && seg != ".." && seg.none { it == '/' || it == '\\' || it == '?' || it == '#' || it.code < 0x20 || it.code == 0x7f }) {
+            "$label 包含非法路径字符"
+        }
+        return seg
+    }
+
+    private fun validateAndEncodeBranch(raw: String): String {
+        val trimmed = raw.trim().trim('/')
+        if (trimmed.isEmpty()) return ""
+        require(trimmed.none { it == '\\' || it == '?' || it == '#' || it.code < 0x20 || it.code == 0x7f }) {
+            "分支名包含非法字符"
+        }
+        val parts = trimmed.split('/')
+        require(parts.all { it.isNotEmpty() && it != "." && it != ".." }) {
+            "分支名包含非法路径段"
+        }
+        return parts.joinToString("/") { seg ->
+            java.net.URLEncoder.encode(seg, "UTF-8").replace("+", "%20")
+        }
+    }
+
     fun resolveGitUrl(rawUrl: String, requestedBranch: String = ""): ResolvedGitArchive {
         val url = rawUrl.trim()
         require(url.startsWith("https://", true) || url.startsWith("http://", true)) {
             "请输入有效的 http(s) Git 仓库或 ZIP 地址"
         }
         val explicitBranch = requestedBranch.trim().trim('/')
+        val safeExplicit = validateAndEncodeBranch(explicitBranch)
         githubRe.matchEntire(url)?.let { m ->
-            val owner = m.groupValues[1]
-            val repo = m.groupValues[2]
+            val owner = validateSegment(m.groupValues[1], "仓库作者")
+            val repo = validateSegment(m.groupValues[2], "仓库名")
             val urlBranch = m.groupValues[3].trim('/')
+            val safeUrlBranch = validateAndEncodeBranch(urlBranch)
             val branches =
-                listOf(explicitBranch, urlBranch, "main", "master")
+                listOf(safeExplicit, safeUrlBranch, "main", "master")
                     .filter { it.isNotBlank() }
                     .distinct()
             val archives =
@@ -94,11 +119,12 @@ object ExtensionManifestParser {
             )
         }
         gitlabRe.matchEntire(url)?.let { m ->
-            val owner = m.groupValues[1]
-            val repo = m.groupValues[2]
+            val owner = validateSegment(m.groupValues[1], "仓库作者")
+            val repo = validateSegment(m.groupValues[2], "仓库名")
             val urlBranch = m.groupValues[3].trim('/')
+            val safeUrlBranch = validateAndEncodeBranch(urlBranch)
             val branches =
-                listOf(explicitBranch, urlBranch, "main", "master")
+                listOf(safeExplicit, safeUrlBranch, "main", "master")
                     .filter { it.isNotBlank() }
                     .distinct()
             val archives =
@@ -113,11 +139,12 @@ object ExtensionManifestParser {
             )
         }
         giteeRe.matchEntire(url)?.let { m ->
-            val owner = m.groupValues[1]
-            val repo = m.groupValues[2]
+            val owner = validateSegment(m.groupValues[1], "仓库作者")
+            val repo = validateSegment(m.groupValues[2], "仓库名")
             val urlBranch = m.groupValues[3].trim('/')
+            val safeUrlBranch = validateAndEncodeBranch(urlBranch)
             val branches =
-                listOf(explicitBranch, urlBranch, "main", "master")
+                listOf(safeExplicit, safeUrlBranch, "main", "master")
                     .filter { it.isNotBlank() }
                     .distinct()
             val archives =
@@ -132,11 +159,12 @@ object ExtensionManifestParser {
             )
         }
         gitcodeRe.matchEntire(url)?.let { m ->
-            val owner = m.groupValues[1]
-            val repo = m.groupValues[2]
+            val owner = validateSegment(m.groupValues[1], "仓库作者")
+            val repo = validateSegment(m.groupValues[2], "仓库名")
             val urlBranch = m.groupValues[3].trim('/')
+            val safeUrlBranch = validateAndEncodeBranch(urlBranch)
             val branches =
-                listOf(explicitBranch, urlBranch, "main", "master")
+                listOf(safeExplicit, safeUrlBranch, "main", "master")
                     .filter { it.isNotBlank() }
                     .distinct()
             val archives =

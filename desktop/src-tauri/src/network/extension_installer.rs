@@ -40,15 +40,13 @@ pub fn remove(store:&db::Store,id:&str)->Result<V>{
  if has_dir{fs::remove_dir_all(dir)?;}
  Ok(V::Null)
 }
-pub async fn git(store:&db::Store,url:&str,id:&str)->Result<V>{
- git_with_branch(store,url,"",id).await
-}
 pub async fn git_with_branch(store:&db::Store,url:&str,branch_hint:&str,id:&str)->Result<V>{
  let u=super::security::check(url.trim(),false)?;let host=u.host_str().context("仓库")?.to_ascii_lowercase();
  let host_norm=host.strip_prefix("www.").unwrap_or(&host);
  let mut candidates:Vec<(String,String,String)>=vec![];
  if u.path().to_ascii_lowercase().ends_with(".zip"){
-  let fname=u.path().rsplit('/').next().unwrap_or("ext").trim_end_matches(".zip").to_owned();
+  let seg=u.path().rsplit('/').next().unwrap_or("ext");
+  let fname=if seg.len()>4&&seg[seg.len()-4..].eq_ignore_ascii_case(".zip"){seg[..seg.len()-4].to_owned()}else{seg.to_owned()};
   candidates.push((u.to_string(),branch_hint.to_owned(),fname));
  }else{
   let mut path=u.path().trim_matches('/').trim_end_matches(".git").to_owned();

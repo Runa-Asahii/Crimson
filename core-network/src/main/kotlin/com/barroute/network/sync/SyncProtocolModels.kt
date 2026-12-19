@@ -21,8 +21,14 @@ private val NONCE_REGEX=Regex("[0-9a-f]{32}")
 typealias Meta=Map<String,Map<String,Stamp>>
 @Serializable data class Peer(val deviceId:String,val deviceName:String,val platform:String,val lastHost:String,val lastPort:Int,
     val autoSyncEnabled:Boolean=false,val syncIncludeKeys:Boolean=false,val syncIncludePrefs:Boolean=true,val lastSyncAt:Long=0,val pairedAt:Long=now())
-data class PeerKey(val peer:Peer,val key:ByteArray)
-data class SyncFile(val relPath:String,val bytes:ByteArray)
+data class PeerKey(val peer:Peer,val key:ByteArray){
+    override fun equals(other:Any?):Boolean=this===other||(other is PeerKey&&peer==other.peer&&key.contentEquals(other.key))
+    override fun hashCode():Int=31*peer.hashCode()+key.contentHashCode()
+}
+data class SyncFile(val relPath:String,val bytes:ByteArray){
+    override fun equals(other:Any?):Boolean=this===other||(other is SyncFile&&relPath==other.relPath&&bytes.contentEquals(other.bytes))
+    override fun hashCode():Int=31*relPath.hashCode()+bytes.contentHashCode()
+}
 interface SyncStorage {
     fun hello():JsonObject
     fun generating():Boolean
@@ -80,6 +86,17 @@ class Handshake(val storage:SyncStorage){
         val h=hello()
         return h.patch{put("serverProofB64",C.proof(ch.key,"server:${h.str("deviceId")}:$cid"))}
     }
+    suspend fun preAuth(get:(String)->String):PeerKey{
+        val id=get("X-BarRoute-Device");val ts=get("X-BarRoute-Timestamp").toLong();val nonce=get("X-BarRoute-Nonce")
+        val current=now()
+        require(ts in current-120000..current+120000&&nonce.matches(NONCE_REGEX))
+        val p=storage.paired(id)
+        synchronized(nonces){
+            nonces.entries.removeAll{current-it.value>300000}
+            require(nonce !in nonces && nonces.size<50000)
+        }
+        return p
+    }
     suspend fun auth(method:String,path:String,body:ByteArray,get:(String)->String):Pair<PeerKey,String>{
         val id=get("X-BarRoute-Device");val ts=get("X-BarRoute-Timestamp").toLong();val nonce=get("X-BarRoute-Nonce")
         val current=now()
@@ -96,11 +113,12 @@ class Handshake(val storage:SyncStorage){
 fun deltaRequest(here:JsonObject,other:JsonObject,prefs:Boolean,keys:Boolean,full:Boolean)=buildJsonObject{
     if(!full)put("entities",buildJsonObject{
         other.mapAt("tables").forEach{(t,items)->
-            val known=here.mapAt("tables").listAt(t).associateBy{it.jsonObject.str("id")}
+            val known=here.mapAt("tables").listAt(t).mapNotNull{it as? JsonObject}.associateBy{it.str("id")}
+            val itemObjs=items.jsonArray.mapNotNull{it as? JsonObject}
             val selected=if(keys&&t=="connection_profiles"){
-                items.jsonArray.map{it.jsonObject.getValue("id")}
+                itemObjs.mapNotNull{it["id"]}
             }else{
-                items.jsonArray.map{it.jsonObject}.filter{known[it.str("id")]!=it}.map{it.getValue("id")}
+                itemObjs.filter{known[it.str("id")]!=it}.mapNotNull{it["id"]}
             }
             put(t,JsonArray(selected))
         }

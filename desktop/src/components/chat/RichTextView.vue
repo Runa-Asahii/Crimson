@@ -1,9 +1,11 @@
-<script setup lang="ts">
-import {computed} from 'vue'
+<script lang="ts">
 import MarkdownIt from 'markdown-it'
 import DOMPurify from 'dompurify'
-const props=defineProps<{text:string}>()
 const md=new MarkdownIt({html:false,breaks:true,linkify:false}).disable(['image','link'])
+</script>
+<script setup lang="ts">
+import {computed} from 'vue'
+const props=defineProps<{text:string}>()
 const html=computed(()=>DOMPurify.sanitize(md.render(props.text).replace(/(“[^”]*”|「[^」]*」)/g,'<span class="quote">$1</span>')))
 
 </script><template><div class="prose" v-html="html"/></template>

@@ -137,8 +137,8 @@ class PromptPipelineTest {
         assertEquals(2, t.estimate("123456"))
         assertEquals(2, t.estimate("，"))
         assertEquals(2, t.estimate("seven"))
-        t.calibrate("local", "seven", 3)
-        assertEquals(3, t.estimate("seven", "local"))
+        t.calibrate("test-local-cal", "seven", 3)
+        assertEquals(3, t.estimate("seven", "test-local-cal"))
         val constrained =
             input.copy(
                 generationSettings =
@@ -230,5 +230,25 @@ class PromptPipelineTest {
         assertFalse("hacked" in assembled.updatedVariables)
         assertTrue(assembled.messages.none { "<options>" in it.content })
         assertTrue(assembled.messages.none { it.content == "AN" })
+
+        // 3. Pure-image user message (blank content + imagePaths) must NOT be dropped by pipeline
+        val imageOnly =
+            input.copy(
+                activeMessageChain =
+                    input.activeMessageChain +
+                        MessageNode(
+                            "img1",
+                            "s",
+                            "4",
+                            role = USER,
+                            speakerName = "U",
+                            content = "",
+                            imagePaths = listOf("/img.png"),
+                            createdAt = 0,
+                            updatedAt = 0,
+                        )
+            )
+        val imgAssembled = PromptPipeline.assemble(imageOnly)
+        assertTrue(imgAssembled.messages.any { it.role == USER && it.imagePaths == listOf("/img.png") })
     }
 }

@@ -10,7 +10,7 @@ pub fn add(x:&str,y:&str)->String{
   _=>format!("{x}{y}"),
  }
 }
-pub fn roll(x:&str)->Option<i64>{let c=re(r"(?i)^(\d*)d(\d+)([+-]\d+)?$").captures(x.trim())?;let n=if c[1].is_empty(){1}else{c[1].parse::<usize>().ok()?};let d=c[2].parse::<i64>().ok()?;if n>10000||!(1..=i32::MAX as i64).contains(&d){return None}
+pub fn roll(x:&str)->Option<i64>{let c=re(r"(?i)^(\d*)d(\d+)([+-]\d+)?$").captures(x.trim())?;let n=if c[1].is_empty(){1}else{c[1].parse::<usize>().ok()?};let d=c[2].parse::<i64>().ok()?;if n>1000||!(1..=1_000_000).contains(&d){return None}
  let mut r=rand::thread_rng();Some((0..n).map(|_|r.gen_range(1..=d)).sum::<i64>().saturating_add(c.get(3).and_then(|m|m.as_str().parse().ok()).unwrap_or(0)))}
 #[derive(Default,Clone)]
 pub struct Macros{pub names:HashMap<String,String>,pub vars:BTreeMap<String,String>}
@@ -19,8 +19,8 @@ pub fn expand(&mut self,x:&str,allow_mutation:bool)->String{self.resolve(x,allow
 pub fn resolve(&mut self,x:&str,write:bool,escape:bool)->String{
  if !x.contains("{{"){return x.into()}
  let mut text=re(r"(?s)\{\{//.*?\}\}").replace_all(x,"").into_owned();
- text=re(r"(?i)\s*\{\{trim\}\}\s*").replace_all(&text,"").into_owned();
  for _ in 0..3{
+ if text.contains("{{"){text=re(r"(?i)\s*\{\{trim\}\}\s*").replace_all(&text,"").into_owned();}
  text=re(r"\{\{([^{}]*?)\}\}").replace_all(&text,|c:&regex::Captures|{
  let t=c[1].trim();let mut a=t.split("::");let op_raw=a.next().unwrap_or("").trim();let op=op_raw.to_lowercase();let rest=a.collect::<Vec<_>>();let key=rest.first().copied().unwrap_or("").trim();let val=rest.get(1..).unwrap_or_default().join("::");let old=self.vars.get(key).cloned().unwrap_or_default();
  let value=match op.as_str(){
@@ -30,7 +30,7 @@ pub fn resolve(&mut self,x:&str,write:bool,escape:bool)->String{
   let v=match op.as_str(){"addvar"=>add(&old,&val),"incvar"=>add(&old,"1"),"decvar"=>add(&old,"-1"),_=>val};
   self.vars.insert(key.into(),v);String::new()
  },
- "random"|"pick"=>{if !write{return c[0].to_owned()}rest.choose(&mut rand::thread_rng()).copied().unwrap_or("").trim().to_owned()},
+ "random"|"pick"=>{if !write{return c[0].to_owned()}let opts:Vec<&str>=rest.iter().map(|s|s.trim()).filter(|s|!s.is_empty()).collect();opts.choose(&mut rand::thread_rng()).copied().unwrap_or("").to_owned()},
  "time"|"date"|"weekday"|"isotime"|"isodate"=>{
   let dt=chrono::Local::now();
   match op.as_str(){
@@ -41,7 +41,8 @@ pub fn resolve(&mut self,x:&str,write:bool,escape:bool)->String{
   }
  },
  _ if op.starts_with("//")=>String::new(),
- _ if op.starts_with("roll:")=>{if !write{return c[0].to_owned()}roll(op_raw[5..].trim_start_matches(':')).map(|n|n.to_string()).unwrap_or_default()},
+ "roll"=>{if !write{return c[0].to_owned()}roll(key).map(|n|n.to_string()).unwrap_or_else(||c[0].to_owned())},
+ _ if op.starts_with("roll:")=>{if !write{return c[0].to_owned()}roll(op_raw[5..].trim_start_matches(':')).map(|n|n.to_string()).unwrap_or_else(||c[0].to_owned())},
  _=>if let Some(v)=self.names.get(&op){v.clone()}else{return c[0].to_owned()}
  };if escape{regex::escape(&value)}else{value}
  }).into_owned();if !text.contains("{{"){break}

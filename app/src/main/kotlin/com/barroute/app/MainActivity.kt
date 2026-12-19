@@ -43,6 +43,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -408,6 +409,17 @@ fun Ui.Shell() {
             else -> -1
         }
     val start = remember { if (pref.ready) ChatsTab else Onboarding }
+    val appCtx = repo.context.applicationContext
+    val updateCoordinator = remember(appCtx) {
+        dagger.hilt.android.EntryPointAccessors.fromApplication(
+            appCtx,
+            com.barroute.app.service.AppUpdateEntryPoint::class.java,
+        ).appUpdateCoordinator()
+    }
+    val updateState by updateCoordinator.state.collectAsState()
+    LaunchedEffect(updateCoordinator) {
+        updateCoordinator.check(false)
+    }
     Scaffold(
         Modifier.fillMaxSize().statusBarsPadding().imePadding(),
         containerColor = ink.bg,
@@ -436,7 +448,17 @@ fun Ui.Shell() {
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.Center,
                             ) {
-                                Icon(icons[i], labels[i], Modifier.size(21.dp), tint = tint)
+                                Box {
+                                    Icon(icons[i], labels[i], Modifier.size(21.dp), tint = tint)
+                                    if (i == 2 && updateState.available && !updateState.ignored) {
+                                        Box(
+                                            Modifier.size(7.dp)
+                                                .align(Alignment.TopEnd)
+                                                .clip(CircleShape)
+                                                .background(ink.primary)
+                                        )
+                                    }
+                                }
                                 Spacer(Modifier.height(2.dp))
                                 Text(
                                     labels[i],

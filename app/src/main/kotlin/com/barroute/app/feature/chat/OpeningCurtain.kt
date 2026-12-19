@@ -127,13 +127,17 @@ fun Ui.OpeningCurtain(
     val currentTitle = routeTitles.getOrElse(routeIndex) { chat.title }.ifBlank { cleanCardName }
     val spacedTitle =
         currentTitle.let { raw ->
-            if (raw.length <= 8) raw.toCharArray().joinToString("  ") else raw
+            val cps = raw.codePoints().toArray()
+            if (cps.size <= 8) cps.joinToString("  ") { String(Character.toChars(it)) } else raw
         }
     val subtitle =
         buildString {
-            append("B A R   R O U T E")
+            append("C R I M S O N")
             val tag = card.tags.firstOrNull()
-            if (!tag.isNullOrBlank()) append("  ·  ", tag.toCharArray().joinToString(" "))
+            if (!tag.isNullOrBlank()) {
+                val tagSpaced = tag.codePoints().toArray().joinToString(" ") { String(Character.toChars(it)) }
+                append("  ·  ", tagSpaced)
+            }
         }
     val cleanQuote =
         remember(teaser) {

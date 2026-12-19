@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 360" width="1200" height="360">
+  <defs>
+    <linearGradient id="pipeBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#141319"/>
+      <stop offset="100%" stop-color="#1B1620"/>
+    </linearGradient>
+    <marker id="arr2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#EE7596"/>
+    </marker>
+  </defs>
+  <rect width="1200" height="360" rx="20" fill="url(#pipeBg)" stroke="#FFFFFF" stroke-opacity="0.08"/>
+  <text x="42" y="46" fill="#D6B283" font-family="'Segoe UI',sans-serif" font-size="13" font-weight="600" letter-spacing="3">SILLYTAVERN 100% PARITY ENGINE</text>
+  <text x="42" y="75" fill="#F4EDF0" font-family="'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif" font-size="24" font-weight="700">双端同构酒馆引擎管线（Kotlin + Rust）</text>
+
+  <!-- Column 1: Inputs -->
+  <g transform="translate(38,108)">
+    <rect width="230" height="218" rx="16" fill="#1E1F24" stroke="#EE7596" stroke-opacity="0.38"/>
+    <text x="20" y="30" fill="#EE7596" font-family="'Segoe UI','Microsoft YaHei',sans-serif" font-size="13" font-weight="700">① 导入与资产输入</text>
+    <rect x="18" y="46" width="194" height="32" rx="8" fill="#17181A"/><text x="28" y="66" fill="#F4EDF0" font-family="'Segoe UI','Microsoft YaHei',sans-serif" font-size="12">PNG V1/V2/V3 · JSON · .charx</text>
+    <rect x="18" y="86" width="194" height="32" rx="8" fill="#17181A"/><text x="28" y="106" fill="#F4EDF0" font-family="'Segoe UI','Microsoft YaHei',sans-serif" font-size="12">ST JSONL 多分支对话树</text>
+    <rect x="18" y="126" width="194" height="32" rx="8" fill="#17181A"/><text x="28" y="146" fill="#F4EDF0" font-family="'Segoe UI','Microsoft YaHei',sans-serif" font-size="12">三层世界书 &amp; 正则脚本</text>
+    <rect x="18" y="166" width="194" height="32" rx="8" fill="#17181A"/><text x="28" y="186" fill="#F4EDF0" font-family="'Segoe UI','Microsoft YaHei',sans-serif" font-size="12">Git URL / .zip 第三方扩展</text>
+  </g>
+  <line x1="268" y1="217" x2="300" y2="217" stroke="#EE7596" stroke-width="2.2" marker-end="url(#arr2)"/>
+
+  <!-- Column 2: Engine -->
+  <g transform="translate(306,108)">
+    <rect width="276" height="218" rx="16" fill="#1F1B26" stroke="#8B7CF6" stroke-opacity="0.45"/>
+    <text x="20" y="30" fill="#8B7CF6" font-family="'Segoe UI','Microsoft YaHei',sans-serif" font-size="13" font-weight="700">② 核心领域引擎</text>
+    <rect x="18" y="46" width="240" height="32" rx="8" fill="#14121B"/><text x="28" y="66" fill="#FFE4C4" font-family="'Segoe UI','Microsoft YaHei',sans-serif" font-size="12">宏展开 · getvar / setvar / pick</text>
+    <rect x="18" y="86" width="240" height="32" rx="8" fill="#14121B"/><text x="28" y="106" fill="#98DCD0" font-family="'Segoe UI','Microsoft YaHei',sans-serif" font-size="12">世界书递归 · Sticky/Cooldown/预算</text>
+    <rect x="18" y="126" width="240" height="32" rx="8" fill="#14121B"/><text x="28" y="146" fill="#EE7596" font-family="'Segoe UI','Microsoft YaHei',sans-serif" font-size="12">2.5–4MB 重前端正则 · lookaround</text>
+    <rect x="18" y="166" width="240" height="32" rx="8" fill="#14121B"/><text x="28" y="186" fill="#D6B283" font-family="'Segoe UI','Microsoft YaHei',sans-serif" font-size="12">Prompt 积木编排 · 离线 TF-IDF RAG</text>
+  </g>
+  <line x1="582" y1="217" x2="614" y2="217" stroke="#EE7596" stroke-width="2.2" marker-end="url(#arr2)"/>
+
+  <!-- Column 3: Providers -->
+  <g transform="translate(620,108)">
+    <rect width="246" height="218" rx="16" fill="#1E1F24" stroke="#D6B283" stroke-opacity="0.45"/>
+    <text x="20" y="30" fill="#D6B283" font-family="'Segoe UI','Microsoft YaHei',sans-serif" font-size="13" font-weight="700">③ 六大协议 &amp; 本地推理</text>
+    <rect x="18" y="46" width="102" height="34" rx="8" fill="#17181A"/><text x="69" y="67" text-anchor="middle" fill="#F4EDF0" font-family="'Segoe UI',sans-serif" font-size="12">OpenAI 兼容</text>
+    <rect x="128" y="46" width="100" height="34" rx="8" fill="#17181A"/><text x="178" y="67" text-anchor="middle" fill="#F4EDF0" font-family="'Segoe UI',sans-serif" font-size="12">Claude</text>
+    <rect x="18" y="88" width="102" height="34" rx="8" fill="#17181A"/><text x="69" y="109" text-anchor="middle" fill="#F4EDF0" font-family="'Segoe UI',sans-serif" font-size="12">Gemini</text>
+    <rect x="128" y="88" width="100" height="34" rx="8" fill="#17181A"/><text x="178" y="109" text-anchor="middle" fill="#F4EDF0" font-family="'Segoe UI',sans-serif" font-size="12">Ollama</text>
+    <rect x="18" y="130" width="102" height="34" rx="8" fill="#17181A"/><text x="69" y="151" text-anchor="middle" fill="#F4EDF0" font-family="'Segoe UI',sans-serif" font-size="12">KoboldCpp</text>
+    <rect x="128" y="130" width="100" height="34" rx="8" fill="#17181A"/><text x="178" y="151" text-anchor="middle" fill="#F4EDF0" font-family="'Segoe UI',sans-serif" font-size="12">TextGen UI</text>
+    <rect x="18" y="172" width="210" height="28" rx="8" fill="#2A231C"/><text x="123" y="190" text-anchor="middle" fill="#D6B283" font-family="'Segoe UI','Microsoft YaHei',sans-serif" font-size="10.5">局域网发现 llama.cpp / Strata / LM Studio</text>
+  </g>
+  <line x1="866" y1="217" x2="898" y2="217" stroke="#EE7596" stroke-width="2.2" marker-end="url(#arr2)"/>
+
+  <!-- Column 4: Outputs -->
+  <g transform="translate(904,108)">
+    <rect width="258" height="218" rx="16" fill="#162120" stroke="#8AD8C8" stroke-opacity="0.48"/>
+    <text x="20" y="30" fill="#8AD8C8" font-family="'Segoe UI','Microsoft YaHei',sans-serif" font-size="13" font-weight="700">④ 沙箱渲染与沉浸输出</text>
+    <rect x="18" y="46" width="222" height="32" rx="8" fill="#111A19"/><text x="28" y="66" fill="#F4EDF0" font-family="'Segoe UI','Microsoft YaHei',sans-serif" font-size="12">隔离 WebView / WebView2 重前端</text>
+    <rect x="18" y="86" width="222" height="32" rx="8" fill="#111A19"/><text x="28" y="106" fill="#8AD8C8" font-family="'Segoe UI','Microsoft YaHei',sans-serif" font-size="12">TavernHelper · MVU · Slash 命令</text>
+    <rect x="18" y="126" width="222" height="32" rx="8" fill="#111A19"/><text x="28" y="146" fill="#DFA571" font-family="'Segoe UI','Microsoft YaHei',sans-serif" font-size="12">分支树 Swipe · 透视镜 · 快照回滚</text>
+    <rect x="18" y="166" width="222" height="32" rx="8" fill="#111A19"/><text x="129" y="186" text-anchor="middle" fill="#EE7596" font-family="'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif" font-size="11">双语翻译 · AI 生图 · 语音朗读 · 立绘</text>
+  </g>
+</svg>

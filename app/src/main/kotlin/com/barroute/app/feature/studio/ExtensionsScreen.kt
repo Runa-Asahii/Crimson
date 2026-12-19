@@ -462,7 +462,7 @@ fun Ui.ExtensionsScreen() {
                 if (ttsKeyInput.isNotBlank()) {
                     CompactPill("保存 TTS 密钥") {
                         act {
-                            val enc = withContext(Dispatchers.IO) { repo.crypto.encrypt(ttsKeyInput) }
+                            val enc = withContext(Dispatchers.IO) { repo.crypto.encrypt(ttsKeyInput.trim()) }
                             repo.prefs.change { it.copy(ttsConfig = it.ttsConfig.copy(encryptedApiKey = enc)) }
                             ttsKeyInput = ""
                             toast("已保存 TTS 密钥")
@@ -473,7 +473,7 @@ fun Ui.ExtensionsScreen() {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 CompactPill("试听朗读", chosen = true, icon = Icons.AutoMirrored.Rounded.VolumeUp) {
                     coordinator.ttsManager.speak(
-                        "“欢迎来到 Bar Route，今晚想开启哪一段故事？”",
+                        "“欢迎来到 Crimson，今晚想开启哪一段故事？”",
                         tts,
                     ) { err -> toast(err) }
                 }

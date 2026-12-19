@@ -16,16 +16,24 @@ pub fn png(input:&[u8],insert:Option<(&V,&V)>)->Result<(V,Vec<u8>)>{
  let v3=key_bytes.eq_ignore_ascii_case(b"ccv3");
  let is_chara=v3||key_bytes.eq_ignore_ascii_case(b"chara");
  if matches!(kind,b"iTXt"|b"tEXt"|b"zTXt")&&is_chara{
-  if insert.is_none()&&(found.is_null()||v3){let x=pop(bytes)?;
-   let raw=match kind{
-    b"zTXt"=>{ensure!(!x.is_empty()&&x[0]==0,"zTXt");inflate(&x[1..])?},
-    b"iTXt"=>{ensure!(x.len()>=2);let v=pop(pop(&x[2..])?)?;if x[0]==1{ensure!(x[1]==0,"iTXt");inflate(v)?}else{v.to_vec()}},
-    _=>x.to_vec()
-   };
-   ensure!(raw.len()<=LIMIT);
-   let b64_clean:Vec<u8>=raw.iter().copied().filter(|b|!b.is_ascii_whitespace()).collect();
-   let decoded=B64.decode(&b64_clean).unwrap_or(raw);
-   if let Ok(parsed)=serde_json::from_slice::<V>(&decoded){if parsed.is_object(){found=parsed;}}
+  if insert.is_none()&&(found.is_null()||v3){
+   let parsed_opt=(||->Result<V>{
+    let x=pop(bytes)?;
+    let raw=match kind{
+     b"zTXt"=>{ensure!(!x.is_empty()&&x[0]==0,"zTXt");inflate(&x[1..])?},
+     b"iTXt"=>{ensure!(x.len()>=2);let v=pop(pop(&x[2..])?)?;if x[0]==1{ensure!(x[1]==0,"iTXt");inflate(v)?}else{v.to_vec()}},
+     _=>x.to_vec()
+    };
+    ensure!(raw.len()<=LIMIT);
+    let b64_clean:Vec<u8>=raw.iter().copied().filter(|b|!b.is_ascii_whitespace()).collect();
+    let decoded=B64.decode(&b64_clean).unwrap_or(raw);
+    let clean=decoded.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&decoded);
+    let parsed=serde_json::from_slice::<V>(clean)?;
+    ensure!(parsed.is_object());
+    let _=parse(&parsed)?;
+    Ok(parsed)
+   })();
+   if let Ok(parsed)=parsed_opt{found=parsed;}
   }
  }else{if kind==b"IEND"{if let Some((a,b))=insert{for(tag,v)in[("chara",a),("ccv3",b)]{let x=format!("{tag}\0{}",B64.encode(v.to_string()));ensure!(x.len()<=LIMIT);chunk(&mut out,b"tEXt",x.as_bytes())}}}chunk(&mut out,kind,bytes)}
  if kind==b"IEND"{break}i+=len+12}
@@ -45,7 +53,16 @@ pub fn parse(root:&V)->Result<V>{
  }
  let mut card=fill("CharacterCard",json!({"id":id,"createdAt":now(),"updatedAt":now(),"specVersion":if root["spec"]=="chara_card_v3"{3}else if root["data"].is_object(){2}else{1},"depthPrompt":s(&depth["prompt"]),"depthPromptDepth":num(&depth["depth"],4),"depthPromptRole":st::role(&depth["role"]),"rawExtensionsJson":raw_clean.to_string()}));
  for (a,k) in FIELDS{if v[a].is_string()&&card[k].is_string()||v[a].is_array()&&card[k].is_array(){card[k]=v[a].clone()}}
- if ext["bar_route"]["greetingTitles"].is_object(){card["greetingTitles"]=ext["bar_route"]["greetingTitles"].clone()}
+ if let Some(titles)=ext["bar_route"]["greetingTitles"].as_object(){
+  let mut cleaned=serde_json::Map::new();
+  for(k,val)in titles{
+   if k.parse::<i64>().is_ok(){
+    if let Some(sv)=val.as_str(){cleaned.insert(k.clone(),json!(sv));}
+    else if val.is_number()||val.is_boolean(){cleaned.insert(k.clone(),json!(val.to_string()));}
+   }
+  }
+  card["greetingTitles"]=V::Object(cleaned);
+ }
  let book=if v["character_book"].is_object(){let book=st::lore(&v["character_book"]);card["embeddedLorebookId"]=book["id"].clone();book}else{V::Null};
  let scripts:Vec<_>=list(&ext["regex_scripts"]).iter().filter(|v|v.is_object()).map(|x|st::script(x,json!(id))).collect();
  Ok(json!({"card":card,"book":book,"scripts":scripts}))
@@ -64,7 +81,7 @@ pub fn import(store:&db::Store,bytes:&[u8])->Result<V>{
  let mut files=BTreeMap::new();let mut avatar=None;
  let root=if bytes.starts_with(SIG){let (data,pic)=png(bytes,None)?;avatar=Some(pic);data}else if bytes.starts_with(b"PK"){files=db::backup::unpack(bytes)?;let raw_card=files.get("card.json").context("缺少 card.json")?;serde_json::from_slice(raw_card.strip_prefix(b"\xef\xbb\xbf").unwrap_or(raw_card))?}else{serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes))?};
  let mut bundle=parse(&root)?;let card=&mut bundle["card"];let id=card["id"].clone();let mut assets=vec![];let mut preferred=false;
- for a in list(&root["data"]["assets"]){let Some(path)=s(&a["uri"]).strip_prefix("embeded://").or_else(||s(&a["uri"]).strip_prefix("embedded://"))else{continue};db::media::safe_entry(path)?;
+ for a in list(&root["data"]["assets"]){let Some(raw_path)=s(&a["uri"]).strip_prefix("embeded://").or_else(||s(&a["uri"]).strip_prefix("embedded://"))else{continue};let path=raw_path.trim_start_matches('/');db::media::safe_entry(path)?;
  let Some(data)=files.get(path)else{continue};let rel=format!("assets/{}/{path}",s(&id));let file=db::media::write(&store.root,&rel,data)?;
  assets.push(json!({"name":s(&a["name"]),"type":s(&a["type"]),"ext":s(&a["ext"]),"localPath":file}));
  if a["type"]=="icon"&&!preferred{preferred=a["name"]=="main";card["avatarPath"]=json!(file)}

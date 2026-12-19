@@ -16,11 +16,14 @@ pub fn scan_with_context(book:&V,h:&[String],context:&str,turn:i64,state:&mut V)
  let mut es:Vec<(usize,V)>=list(&book["entries"]).iter().cloned().enumerate().collect();
  es.sort_by_key(|(_,e)|(!b(&e["constant"]),std::cmp::Reverse(num(&e["order"],100))));
  let mut seen=HashSet::new();let mut extra=String::new();let mut out=vec![];let budget=num(&book["tokenBudget"],0);let mut used=0;
+ let mut uid_counts:HashMap<i64,usize>=HashMap::new();
+ for (idx,e) in &es{*uid_counts.entry(num(&e["uid"],*idx as i64)).or_insert(0)+=1;}
  for step in 0..=if b(&book["recursiveScanning"]){num(&book["maxRecursionSteps"],3).clamp(0,32)}else{0}{
  let length=extra.len();let prev=extra.clone();
  for (idx,e) in &es{
   let seen_key=format!("{}#{idx}",s(&book["id"]));
-  let state_key=format!("{}/{}",s(&book["id"]),num(&e["uid"],*idx as i64));
+  let uid_num=num(&e["uid"],*idx as i64);
+  let state_key=if uid_counts.get(&uid_num).copied().unwrap_or(0)>1{format!("{}/{uid_num}#{idx}",s(&book["id"]))}else{format!("{}/{uid_num}",s(&book["id"]))};
   if seen.contains(&seen_key)||e["enabled"]==false||turn<num(&e["delay"],0)||step>0&&b(&e["excludeRecursion"]){continue}
   let sticky=num(&e["sticky"],0);let cooldown=num(&e["cooldown"],0);let age=turn-num(&state[&state_key],-1000000);
   if age<0{if let Some(o)=state.as_object_mut(){o.remove(&state_key);}}

@@ -33,7 +33,7 @@ class LanSyncClient(private val db:SyncStorage){
     }
     suspend fun pair(address:String,pin:String)=withContext(Dispatchers.IO){
         val ip=address.substringBeforeLast(':').removeSurrounding("[","]")
-        val port=address.substringAfterLast(':').toInt()
+        val port=address.substringAfterLast(':').toIntOrNull()?.takeIf{it in 1..65535}?:throw IllegalArgumentException("端口号无效")
         val url=base(ip,port)+"/sync/v1/pair/"
         fun post(route:String,obj:JsonObject)=fetch(Request.Builder().url(url+route).post(obj.toString().toRequestBody()).header("Content-Type","application/json").build(),16384).second.decodeToString().obj()
         val k=C.ephemeral()
@@ -77,8 +77,8 @@ class LanSyncClient(private val db:SyncStorage){
             return C.unwrap(key,aad,resp)
         }
         suspend fun files(from:JsonObject,to:JsonObject,push:Boolean,prefs:Boolean){
-            val present=to.listAt("files").associate{it.jsonObject.str("relPath") to it.jsonObject.str("sha256")}
-            for(f in from.listAt("files").map{it.jsonObject}){
+            val present=to.listAt("files").mapNotNull{it as? JsonObject}.associate{it.str("relPath") to it.str("sha256")}
+            for(f in from.listAt("files").mapNotNull{it as? JsonObject}){
                 val rel=f.str("relPath")
                 if((!prefs&&rel.startsWith("extensions/"))||present[rel]==f.str("sha256"))continue
                 val escaped=java.net.URLEncoder.encode(rel,"UTF-8").replace("+","%20")
@@ -86,13 +86,29 @@ class LanSyncClient(private val db:SyncStorage){
             }
         }
     }
-    suspend fun sync(id:String,mode:String="MERGE",auto:Boolean=false)=withContext(Dispatchers.IO){mutex.withLock{
-        val link=Link(db.paired(id))
-        val p=link.p
+    suspend fun sync(id:String,mode:String="MERGE",auto:Boolean=false,candidate:Pair<String,Int>?=null)=withContext(Dispatchers.IO){mutex.withLock{
+        val saved=db.paired(id)
         val ts=now()
-        val since=if(auto)(p.lastSyncAt-120000).coerceAtLeast(0) else 0L
+        if(auto&&mode=="MERGE"&&saved.peer.lastSyncAt>0L&&ts-saved.peer.lastSyncAt>85L*86_400_000L){
+            return@withLock "超过 85 天未同步（墓碑可能已过期），已暂停自动合并，请手动选择同步方向"
+        }
+        val since=if(auto)(saved.peer.lastSyncAt-120000).coerceAtLeast(0) else 0L
         check(!db.generating()){"GENERATION_IN_PROGRESS"}
-        val remote=link.call("manifest?since=$since")
+        val candidateAuth=candidate?.takeIf{C.privateIp(it.first)&&it.second in 1..65535&&(it.first!=saved.peer.lastHost||it.second!=saved.peer.lastPort)}
+            ?.let{saved.copy(peer=saved.peer.copy(lastHost=it.first,lastPort=it.second))}
+        var link=Link(candidateAuth?:saved)
+        val remote=try{
+            link.call("manifest?since=$since").also{
+                if(candidateAuth!=null)db.add(candidateAuth)
+            }
+        }catch(e:CancellationException){throw e}
+        catch(e:Exception){
+            if(candidateAuth!=null){
+                link=Link(saved)
+                link.call("manifest?since=$since")
+            }else throw e
+        }
+        val p=link.p
         check(!remote.bool("isGenerating")){"GENERATION_IN_PROGRESS"}
         var local=db.manifest(p,since)
         val keys=p.syncIncludeKeys&&remote.bool("includeKeys")
@@ -112,41 +128,67 @@ class LanSyncClient(private val db:SyncStorage){
         db.synced(p,ts)
         "接收 $got 项，发送 $sent 项，冲突按时间与摘要裁决"
     }}
-    suspend fun watch(id:String,online:(Boolean)->Unit,report:(String)->Unit)=coroutineScope{
+    suspend fun watch(id:String,online:(Boolean)->Unit,report:(String)->Unit,candidateProvider:(()->Pair<String,Int>?)?=null)=coroutineScope{
         var tries=0
         while(isActive){
-            val events=Channel<Unit>(Channel.CONFLATED)
-            val opened=CompletableDeferred<Boolean>()
+            var events=Channel<Unit>(Channel.CONFLATED)
             var ws:WebSocket?=null
             try{
-                val link=Link(db.paired(id))
-                ws=http.newWebSocket(link.signed("GET","/sync/v1/events",now(),byteArrayOf()).build(),object:WebSocketListener(){
-                    override fun onOpen(webSocket:WebSocket,response:Response){
-                        opened.complete(true)
-                        events.trySend(Unit)
+                val saved=db.paired(id)
+                val cand=candidateProvider?.invoke()?.takeIf{C.privateIp(it.first)&&it.second in 1..65535}
+                val candPeer=cand?.takeIf{it.first!=saved.peer.lastHost||it.second!=saved.peer.lastPort}
+                    ?.let{saved.copy(peer=saved.peer.copy(lastHost=it.first,lastPort=it.second))}
+                val targets=listOfNotNull(candPeer?.let{it to cand},saved to null)
+                var connectedLink:Link?=null
+                var activeCand:Pair<String,Int>?=null
+                for((target,targetCand) in targets){
+                    val attemptEvents=Channel<Unit>(Channel.CONFLATED)
+                    val attemptOpened=CompletableDeferred<Boolean>()
+                    val link=Link(target)
+                    val attemptWs=http.newWebSocket(link.signed("GET","/sync/v1/events",now(),byteArrayOf()).build(),object:WebSocketListener(){
+                        override fun onOpen(webSocket:WebSocket,response:Response){
+                            attemptOpened.complete(true)
+                            attemptEvents.trySend(Unit)
+                        }
+                        override fun onMessage(webSocket:WebSocket,text:String){
+                            val e=text.safeObj()?:return
+                            if(e.str("type")=="delta"&&e.str("originDeviceId")!=link.id)attemptEvents.trySend(Unit)
+                        }
+                        override fun onClosing(webSocket:WebSocket,code:Int,reason:String){
+                            webSocket.close(1000,null)
+                            attemptOpened.complete(false)
+                            attemptEvents.close()
+                        }
+                        override fun onFailure(webSocket:WebSocket,t:Throwable,response:Response?){
+                            attemptOpened.complete(false)
+                            attemptEvents.close()
+                        }
+                    })
+                    var adopted=false
+                    try{
+                        if(withTimeoutOrNull(8_000L){attemptOpened.await()}==true){
+                            ws=attemptWs
+                            events=attemptEvents
+                            connectedLink=link
+                            activeCand=targetCand
+                            adopted=true
+                            break
+                        }
+                    }finally{
+                        if(!adopted){
+                            attemptWs.cancel()
+                            attemptEvents.close()
+                        }
                     }
-                    override fun onMessage(webSocket:WebSocket,text:String){
-                        val e=text.safeObj()?:return
-                        if(e.str("type")=="delta"&&e.str("originDeviceId")!=link.id)events.trySend(Unit)
-                    }
-                    override fun onClosing(webSocket:WebSocket,code:Int,reason:String){
-                        webSocket.close(1000,null)
-                        opened.complete(false)
-                        events.close()
-                    }
-                    override fun onFailure(webSocket:WebSocket,t:Throwable,response:Response?){
-                        opened.complete(false)
-                        events.close()
-                    }
-                })
-                if(!opened.await()) throw IllegalStateException("WS_CONNECT_FAILED")
+                }
+                if(connectedLink==null) throw IllegalStateException("WS_CONNECT_FAILED")
                 online(true);tries=0
                 val changes=launch{db.changes.collect{events.trySend(Unit)}}
                 try{
                     for(event in events){
                         while(db.generating())delay(200)
                         try{
-                            report(sync(id,auto=true))
+                            report(sync(id,auto=true,candidate=activeCand))
                         }catch(e:IllegalStateException){
                             if(e.message=="GENERATION_IN_PROGRESS"){
                                 delay(1500)

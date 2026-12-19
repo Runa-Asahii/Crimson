@@ -400,6 +400,10 @@ syncDeviceName:string
 syncServerEnabled:boolean
 syncPort:number
 ctrlEnter:boolean
+autoCheckAppUpdates:boolean
+ignoredUpdateVersion:string
+lastUpdateCheckAt:number
+lastNotifiedUpdateVersion:string
 }
 export interface Library {
 cards: CharacterCard[]

@@ -152,6 +152,20 @@ class ExtensionInstallerTest {
                 File(installed.localDir).canonicalFile.toPath().startsWith(extRoot.canonicalFile.toPath())
             )
             assertNotEquals(extRoot.canonicalFile, File(installed.localDir).canonicalFile)
+
+            // Malicious ZIP entry "../../evil.txt" must be rejected and never written outside extRoot
+            val evilZip = ByteArrayOutputStream()
+            ZipOutputStream(evilZip).use { z ->
+                z.putNextEntry(ZipEntry("../../evil.txt"))
+                z.write("pwned".toByteArray(Charsets.UTF_8))
+                z.closeEntry()
+            }
+            assertTrue(
+                "ZIP 路径穿越条目必须被拒绝",
+                ExtensionInstaller.installFromZipBytes(evilZip.toByteArray(), "evil.zip", tempRoot).isFailure,
+            )
+            assertFalse(File(tempRoot, "evil.txt").exists())
+            assertFalse(File(tempRoot.parentFile, "evil.txt").exists())
         } finally {
             tempRoot.deleteRecursively()
         }

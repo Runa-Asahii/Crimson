@@ -8,7 +8,13 @@ pub fn sanitize_slug(name:&str)->String{
 }
 pub fn slug(name:&str)->Result<&str>{ensure!(name.len()<=120&&name.chars().all(|c|c.is_alphanumeric()||matches!(c,'-'|'_'|'.')));db::media::safe_entry(name)}
 pub fn parse(o:&V,id:&str,url:&str,branch:&str)->Result<V>{
- let js=o["js"].as_str().unwrap_or("index.js").trim_start_matches("./");let css=s(&o["css"]).trim_start_matches("./");
+ let raw_js=s(&o["js"]).trim().replace('\\',"/");
+ let js_trim=raw_js.trim_start_matches("./");
+ let js=if js_trim.is_empty(){"index.js"}else{js_trim};
+ let raw_css=s(&o["css"]).trim().replace('\\',"/");
+ let css=raw_css.trim_start_matches("./");
  db::media::safe_entry(js)?;if !css.is_empty(){db::media::safe_entry(css)?;}
- Ok(super::fill("InstalledExtension",json!({"id":slug(id)?,"displayName":o["display_name"].as_str().unwrap_or(id),"sourceUrl":url,"branch":branch,"jsEntry":js,"cssEntry":css,"loadingOrder":num(&o["loading_order"],100),"author":s(&o["author"]),"version":s(&o["version"]),"homePage":s(&o["homePage"]),"updatedAt":now(),"installedAt":now(),"enabled":true})))
+ let display=if !s(&o["display_name"]).trim().is_empty(){s(&o["display_name"])}else if !s(&o["name"]).trim().is_empty(){s(&o["name"])}else{id};
+ let home=if !s(&o["homePage"]).trim().is_empty(){s(&o["homePage"])}else{s(&o["homepage"])};
+ Ok(super::fill("InstalledExtension",json!({"id":slug(id)?,"displayName":display,"sourceUrl":url,"branch":branch,"jsEntry":js,"cssEntry":css,"loadingOrder":num(&o["loading_order"],100),"author":s(&o["author"]),"version":s(&o["version"]),"homePage":home,"updatedAt":now(),"installedAt":now(),"enabled":true})))
 }

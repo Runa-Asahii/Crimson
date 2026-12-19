@@ -11,7 +11,7 @@ import ImageForgeModal from '../components/studio/ImageForgeModal.vue'
 const l=useLibrary(),route=useRoute(),router=useRouter(),id=String(route.params.id||'')
 const c=computed(()=>l.get('cards',id)),index=ref(0),preview=ref(''),forge=ref(false),large=ref(false),config=reactive<Row>({})
 const routes=computed(()=>c.value.id?[c.value.firstMessage,...(c.value.alternateGreetings||[])]:[])
-watch([index,routes],async()=>{const txt=routes.value[index.value];if(!c.value.id||txt===undefined){preview.value='';return}const v=await call<Row>('chat.render',{card:id,text:txt});preview.value=await call<string>('lib.preview',{text:v.text})},{immediate:true})
+watch([index,routes],async (_,__,onCleanup)=>{let stale=false;onCleanup(()=>{stale=true});const txt=routes.value[index.value];if(!c.value.id||txt===undefined){preview.value='';return}try{const v=await call<Row>('chat.render',{card:id,text:txt});const next=await call<string>('lib.preview',{text:v.text});if(!stale)preview.value=next}catch{}},{immediate:true})
 async function begin(){const chat=await l.exec('chat.begin',{id,index:index.value,config});router.push('/chat/'+chat+'?opening=1')}
 async function onPick(path:string,target='avatar'){
  await l.save('cards',{...c.value,[target==='bg'?'chatBackgroundPath':'avatarPath']:path})

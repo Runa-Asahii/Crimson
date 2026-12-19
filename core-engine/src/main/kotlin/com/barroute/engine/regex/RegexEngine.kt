@@ -38,7 +38,16 @@ object RegexEngine {
         return expr.substring(1, end) to flags
     }
 
+    private val regexCache =
+        java.util.Collections.synchronizedMap(
+            object : LinkedHashMap<String, Regex>(128, 0.75f, true) {
+                override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Regex>?): Boolean =
+                    size > 128
+            }
+        )
+
     fun compile(expr: String): Regex {
+        regexCache[expr]?.let { return it }
         val parsed = parseLiteral(expr)
         val raw = parsed?.first ?: expr
         val flags = parsed?.second ?: "g"
@@ -48,8 +57,11 @@ object RegexEngine {
                 RegexOption.MULTILINE.takeIf { 'm' in flags },
                 RegexOption.DOT_MATCHES_ALL.takeIf { 's' in flags },
             )
-        return runCatching { Regex(raw, opts) }
-            .getOrElse { Regex(escapeLoneBracketsForIcu(raw), opts) }
+        val compiled =
+            runCatching { Regex(raw, opts) }
+                .getOrElse { Regex(escapeLoneBracketsForIcu(raw), opts) }
+        regexCache[expr] = compiled
+        return compiled
     }
 
     /**
@@ -204,6 +216,7 @@ object RegexEngine {
         depth: Int,
         prompt: Boolean,
         macros: Map<String, String> = emptyMap(),
+        macroEngine: com.barroute.engine.macro.MacroEngine? = null,
     ): String =
         scripts
             .sortedBy { it.order }
@@ -215,7 +228,7 @@ object RegexEngine {
                         depth !in (s.minDepth ?: 0)..(s.maxDepth ?: Int.MAX_VALUE) ||
                         (if (prompt) s.markdownOnly && !s.promptOnly
                         else s.promptOnly && !s.markdownOnly) ||
-                        value.length > 2_097_152 ||
+                        value.length > 6_291_456 ||
                         s.findRegex.length > 32_768 ||
                         s.replaceString.length > 4_194_304
                 )
@@ -223,19 +236,32 @@ object RegexEngine {
                 else
                     runCatching {
                             val effectiveFind =
-                                substituteFindRegex(s.findRegex, s.substituteRegex, macros)
+                                if (s.substituteRegex != 0 && macroEngine != null) {
+                                    macroEngine.expand(
+                                        s.findRegex,
+                                        allowMutation = false,
+                                        escapeValues = (s.substituteRegex == 2),
+                                    )
+                                } else substituteFindRegex(s.findRegex, s.substituteRegex, macros)
                             val parsed = parseLiteral(effectiveFind)
                             val re = compile(effectiveFind)
                             val global = parsed == null || 'g' in parsed.second
                             val effectiveReplace =
-                                substituteMacros(
+                                if (macroEngine != null && "{{" in s.replaceString) {
+                                    val sentinel = "\uE000MATCH\uE000"
+                                    val masked = s.replaceString.replace("{{match}}", sentinel, ignoreCase = true)
+                                    macroEngine.expand(masked, allowMutation = false).replace(sentinel, "{{match}}")
+                                } else substituteMacros(
                                     s.replaceString,
                                     macros,
                                     escapeValues = false,
                                     skipMatchToken = true,
                                 )
                             val effectiveTrims =
-                                if (macros.isEmpty() || s.trimStrings.isEmpty()) s.trimStrings
+                                if (s.trimStrings.isEmpty()) s.trimStrings
+                                else if (macroEngine != null)
+                                    s.trimStrings.map { macroEngine.expand(it, allowMutation = false) }
+                                else if (macros.isEmpty()) s.trimStrings
                                 else
                                     s.trimStrings.map {
                                         substituteMacros(it, macros, escapeValues = false)
@@ -304,6 +330,22 @@ object RegexEngine {
                     next == '\'' -> {
                         out.append(source, matcher.end(), source.length)
                         i += 2
+                    }
+                    next == '<' -> {
+                        val close = template.indexOf('>', i + 2)
+                        if (close > i + 2 && '<' !in template.substring(i + 2, close)) {
+                            val gName = template.substring(i + 2, close)
+                            val hit = runCatching { matcher.group(gName) }
+                            if (hit.isSuccess) {
+                                out.append(trimMatched(hit.getOrNull().orEmpty(), trimStrings))
+                            } else {
+                                out.append(template, i, close + 1)
+                            }
+                            i = close + 1
+                        } else {
+                            out.append('$')
+                            i += 1
+                        }
                     }
                     next in '0'..'9' -> {
                         val two =

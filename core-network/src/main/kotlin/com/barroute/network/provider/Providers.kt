@@ -131,7 +131,8 @@ open class HttpProvider(override val type: ProviderType) : LlmProvider {
                         else -> "/api/v1/generate"
                     }
             }
-        return base + suffix
+        val effectiveBase = if (type == OLLAMA) base.removeSuffix("/api") else base
+        return effectiveBase + suffix
     }
 
     private fun call(
@@ -145,17 +146,23 @@ open class HttpProvider(override val type: ProviderType) : LlmProvider {
         if (type == CLAUDE) req.header("anthropic-version", "2023-06-01")
         val trimmedKey = key?.trim().orEmpty()
         if (trimmedKey.isNotEmpty()) {
+            if (!trimmedKey.all { it.code in 0x21..0x7E }) {
+                throw ProviderException(AppError.InvalidFormat("API Key 包含非法字符（如换行、空格或非 ASCII 字符）"))
+            }
             when (type) {
                 CLAUDE -> req.header("x-api-key", trimmedKey)
                 GEMINI -> req.header("x-goog-api-key", trimmedKey)
                 else -> req.header("Authorization", "Bearer $trimmedKey")
             }
         }
+        val forbiddenHeaders =
+            setOf("host", "content-length", "transfer-encoding", "connection", "keep-alive", "proxy-connection", "te", "upgrade")
         p.extraHeaders.forEach { (name, value) ->
-            if (name.isNotBlank()) {
-                runCatching { req.header(name.trim(), value.trim()) }
+            val trimmedName = name.trim()
+            if (trimmedName.isNotEmpty() && trimmedName.lowercase() !in forbiddenHeaders) {
+                runCatching { req.header(trimmedName, value.trim()) }
                     .onFailure {
-                        throw ProviderException(AppError.InvalidFormat("自定义请求头包含非法字符：$name"))
+                        throw ProviderException(AppError.InvalidFormat("自定义请求头包含非法字符：$trimmedName"))
                     }
             }
         }
@@ -220,7 +227,7 @@ open class HttpProvider(override val type: ProviderType) : LlmProvider {
                         .execute()
                         .use { r ->
                             check(r)
-                            val o = r.body!!.string().obj()
+                            val o = readBoundedUtf8(r, 8L * 1024 * 1024).obj()
                             when (type) {
                                 KOBOLD_CPP -> listOf(o.str("result"))
                                 GEMINI,
@@ -259,12 +266,31 @@ open class HttpProvider(override val type: ProviderType) : LlmProvider {
                                 TokenEstimator.calibrate(
                                     p.baseUrl,
                                     sample,
-                                    r.body!!.string().obj().listAt("tokens").size,
+                                    readBoundedUtf8(r, 8L * 1024 * 1024).obj().listAt("tokens").size,
                                 )
                         }
                 }
                 .onFailure { if (it is CancellationException) throw it }
         }
+
+    private fun readBoundedUtf8(r: Response, maxBytes: Long): String {
+        val body = r.body ?: throw ProviderException(AppError.InvalidFormat("服务端响应为空"))
+        return readBoundedUtf8(body.source(), maxBytes)
+    }
+
+    private fun readBoundedUtf8(src: okio.BufferedSource, maxBytes: Long): String {
+        val out = okio.Buffer()
+        var total = 0L
+        while (true) {
+            val n = src.read(out, 16L * 1024)
+            if (n < 0) break
+            total += n
+            if (total > maxBytes) {
+                throw ProviderException(AppError.InvalidFormat("服务端响应超过大小上限"))
+            }
+        }
+        return out.readUtf8()
+    }
 
     fun payload(p: ConnectionProfile, prompt: AssembledPrompt, s: GenerationSettings): JsonObject {
         val host = runCatching { p.baseUrl.trim().toHttpUrl().host }.getOrDefault("")
@@ -615,14 +641,15 @@ open class HttpProvider(override val type: ProviderType) : LlmProvider {
                 try {
                     call.execute().use { r ->
                         check(r)
-                        val src = r.body!!.source()
+                        val body = r.body ?: throw ProviderException(AppError.InvalidFormat("服务端响应为空"))
+                        val src = body.source()
                         val parser = ThinkTagStreamParser()
                         var received = false
                         var idleTimeoutApplied = false
                         var reason: String? = null
                         val frames =
                             if (settings.stream) SseParser.frames(src)
-                            else sequenceOf(src.readUtf8())
+                            else sequenceOf(readBoundedUtf8(src, 16L * 1024 * 1024))
                         for (frame in frames) {
                             ensureActive()
                             if (frame.trim() == "[DONE]") break

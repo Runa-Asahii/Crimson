@@ -804,6 +804,11 @@ pub struct PreferencesState{
 # [serde(rename="syncDeviceName")] pub sync_device_name:String,
 # [serde(rename="syncServerEnabled")] pub sync_server_enabled:bool,
 # [serde(rename="syncPort")] pub sync_port:i32,
+ #[serde(default,rename="autoCheckAppUpdates")] pub auto_check_app_updates:bool,
+ #[serde(default,rename="ignoredUpdateVersion")] pub ignored_update_version:String,
+ #[serde(default,rename="lastUpdateCheckAt")] pub last_update_check_at:i64,
+ #[serde(default,rename="lastNotifiedUpdateVersion")] pub last_notified_update_version:String,
+ #[serde(default,rename="ctrlEnter")] pub ctrl_enter:bool,
 }
 impl Default for PreferencesState { fn default()->Self { Self{ready:false,
 expert:false,
@@ -842,5 +847,10 @@ sync_device_id:"".into(),
 sync_device_name:"".into(),
 sync_server_enabled:false,
 sync_port:47292,
+auto_check_app_updates:false,
+ignored_update_version:String::new(),
+last_update_check_at:0,
+last_notified_update_version:String::new(),
+ctrl_enter:false,
 } } }
 pub fn defaults()->serde_json::Value{serde_json::json!({"CharacterCard":CharacterCard::default(),"CharacterAsset":CharacterAsset::default(),"MessageNode":MessageNode::default(),"ChatSession":ChatSession::default(),"BranchBookmark":BranchBookmark::default(),"ConnectionProfile":ConnectionProfile::default(),"GenerationSettings":GenerationSettings::default(),"PromptBlock":PromptBlock::default(),"PromptPreset":PromptPreset::default(),"LoreEntry":LoreEntry::default(),"Lorebook":Lorebook::default(),"RegexScript":RegexScript::default(),"Persona":Persona::default(),"QuickReply":QuickReply::default(),"ConfigSnapshot":ConfigSnapshot::default(),"ImageProviderProfile":ImageProviderProfile::default(),"InstalledExtension":InstalledExtension::default(),"ExtensionPromptInjection":ExtensionPromptInjection::default(),"SummarizeConfig":SummarizeConfig::default(),"VectorStorageConfig":VectorStorageConfig::default(),"TranslateConfig":TranslateConfig::default(),"ImageCaptionConfig":ImageCaptionConfig::default(),"TtsConfig":TtsConfig::default(),"MemoryEntry":MemoryEntry::default(),"CharacterCollection":CharacterCollection::default(),"ChatVariable":ChatVariable::default(),"PreferencesState":PreferencesState::default()})}

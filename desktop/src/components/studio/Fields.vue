@@ -41,7 +41,7 @@ function enumLabel(k:string,v:any){
 }
 function linkRows(k:string){return l.rows(links[k]).filter(x=>!x.deletedAt)}
 function updateJson(k:string,e:Event){const value=(e.target as HTMLInputElement).value
- try{const next=JSON.parse(value);if(!next||typeof next!=='object')throw Error();props.row[k]=next}catch{toast('请检查 JSON 格式')}}
+ try{const next=JSON.parse(value);if(!next||typeof next!=='object'||Array.isArray(next))throw Error();props.row[k]=next}catch{toast('请检查 JSON 格式')}}
 function updateNum(k:string,e:Event){
  const raw=(e.target as HTMLInputElement).value.trim()
  if(raw===''){if(nullableNums.has(k))props.row[k]=null;return}

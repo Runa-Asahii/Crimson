@@ -20,7 +20,17 @@ impl Stamp{
 pub type Meta=BTreeMap<String,BTreeMap<String,Stamp>>;
 pub fn id(row:&V)->String{if row.get("id").is_some(){s(&row["id"]).into()}else{format!("{}:{}",s(&row["chatId"]),s(&row["key"]))}}
 pub fn relative(path:&str)->Result<&str>{ensure!(["media/","assets/","extensions/"].iter().any(|p|path.starts_with(p)));media::safe_entry(path)}
-pub fn file_list(files:BTreeMap<String,PathBuf>)->Result<Vec<V>>{files.into_iter().map(|(rel,path)|{let size=path.metadata()?.len();ensure!(size<=64*1024*1024);Ok(json!({"relPath":rel,"size":size,"sha256":sha(fs::read(path)?)}))}).collect()}
+pub fn file_list(files:BTreeMap<String,PathBuf>)->Result<Vec<V>>{
+ use sha2::Digest;
+ use std::io::Read;
+ files.into_iter().map(|(rel,path)|{
+  let size=path.metadata()?.len();ensure!(size<=64*1024*1024);
+  let mut r=std::io::BufReader::new(fs::File::open(&path)?);
+  let mut h=sha2::Sha256::new();let mut buf=[0u8;65536];
+  loop{let n=r.read(&mut buf)?;if n==0{break}h.update(&buf[..n]);}
+  Ok(json!({"relPath":rel,"size":size,"sha256":hex::encode(h.finalize())}))
+ }).collect()
+}
 pub fn manifest(store:&Store,since:i64,p:&Peer)->Result<V>{
  let db=store.db.lock();let mut d=db.data.clone();let meta=db.meta.clone();drop(db);if !p.sync_include_prefs{d["prefs"]=V::Null}
  let files=file_list(media::portable(&store.root,&mut d)?)?;

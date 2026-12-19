@@ -23,8 +23,17 @@ import java.time.Duration
 class LanSyncServer(val gate:Handshake){
     private val db=gate.storage
     private var engine:ApplicationEngine?=null
+    private val inboundLock=Any()
+    private val bigBodySemaphore=kotlinx.coroutines.sync.Semaphore(1)
+    private val pullSemaphore=kotlinx.coroutines.sync.Semaphore(2)
+    private val inboundConns=MutableStateFlow<Map<String,Set<String>>>(emptyMap())
     val inbound=MutableStateFlow<Set<String>>(emptySet())
-    fun stop(){engine?.stop(100,800);engine=null;inbound.value=emptySet()}
+    private suspend fun isStillPaired(peerId:String):Boolean=try{
+        db.paired(peerId);true
+    }catch(e:kotlinx.coroutines.CancellationException){
+        throw e
+    }catch(_:Exception){false}
+    fun stop(){engine?.stop(100,800);engine=null;inboundConns.value=emptyMap();inbound.value=emptySet()}
     fun start(port:Int){
         stop()
         engine=embeddedServer(CIO,port=port,host="0.0.0.0"){
@@ -35,10 +44,14 @@ class LanSyncServer(val gate:Handshake){
                     require(C.privateIp(req.local.remoteAddress))
                     val (who,_)=gate.auth("GET",req.uri,byteArrayOf()){req.headers[it].orEmpty()}
                     val peerId=who.peer.deviceId
-                    inbound.update{it+peerId}
+                    val connId=java.util.UUID.randomUUID().toString()
+                    synchronized(inboundLock){
+                        val nextAdd=inboundConns.updateAndGet{m->m+(peerId to (m[peerId].orEmpty()+connId))}
+                        inbound.value=nextAdd.keys
+                    }
                     val writer=launch{
                         db.changes.collect{
-                            if(runCatching{db.paired(peerId)}.isFailure){
+                            if(!isStillPaired(peerId)){
                                 close(CloseReason(CloseReason.Codes.VIOLATED_POLICY,"unpaired"))
                                 return@collect
                             }
@@ -48,12 +61,21 @@ class LanSyncServer(val gate:Handshake){
                     try{
                         for(frame in incoming){
                             if(frame is Frame.Close)break
-                            if(runCatching{db.paired(peerId)}.isFailure){
+                            if(!isStillPaired(peerId)){
                                 close(CloseReason(CloseReason.Codes.VIOLATED_POLICY,"unpaired"))
                                 break
                             }
                         }
-                    }finally{writer.cancel();inbound.update{it-peerId}}
+                    }finally{
+                        writer.cancel()
+                        synchronized(inboundLock){
+                            val nextRem=inboundConns.updateAndGet{m->
+                                val left=m[peerId].orEmpty()-connId
+                                if(left.isEmpty())m-peerId else m+(peerId to left)
+                            }
+                            inbound.value=nextRem.keys
+                        }
+                    }
                 }
                 route("/sync/v1/{action...}"){
                     handle{
@@ -78,17 +100,53 @@ class LanSyncServer(val gate:Handshake){
         require(C.privateIp(ip))
         val route=req.path().removePrefix("/sync/v1/")
         val verb=req.httpMethod.value
-        val max=when(route){"file"->FILE_LIMIT+28;"push"->BODY_LIMIT;"pull"->16777216;else->8192}
-        val channel=call.receiveChannel()
-        val out=ByteArrayOutputStream()
-        val buf=ByteArray(32768)
-        while(true){
-            val n=channel.readAvailable(buf)
-            if(n<0)break
-            require(out.size()+n<=max)
-            out.write(buf,0,n)
+        val isPublic=(verb=="GET"&&route=="hello")||(verb=="POST"&&(route=="pair/init"||route=="pair/confirm"))
+        if(!isPublic){
+            try{
+                gate.preAuth{req.headers[it].orEmpty()}
+            }catch(e:kotlinx.coroutines.CancellationException){throw e}
+            catch(_:Exception){
+                return call.respondText("""{"code":"UNAUTHORIZED"}""",ContentType.Application.Json,HttpStatusCode.Unauthorized)
+            }
         }
-        val body=out.toByteArray()
+        val max=when("$verb $route"){
+            "GET hello","GET manifest","GET file"->0
+            "POST pair/init","POST pair/confirm"->4096
+            "POST pull"->16777216
+            "POST push"->BODY_LIMIT
+            "PUT file"->FILE_LIMIT+28
+            else->return call.respond(HttpStatusCode.NotFound)
+        }
+        val cl=req.headers[HttpHeaders.ContentLength]?.toLongOrNull()
+        if(cl!=null&&cl>max)return call.respond(HttpStatusCode.PayloadTooLarge)
+        val sem=when{max>16777216->bigBodySemaphore;max>4096->pullSemaphore;else->null}
+        if(sem!=null&&!sem.tryAcquire())return call.respond(HttpStatusCode.TooManyRequests)
+        var statusErr:HttpStatusCode?=null
+        val body=try{
+            if(max==0)byteArrayOf()
+            else{
+                val channel=call.receiveChannel()
+                val initCap=if(cl!=null&&cl in 1L..65536L)cl.toInt()else 8192
+                val out=ByteArrayOutputStream(initCap)
+                val buf=ByteArray(32768)
+                var tooLarge=false
+                val ok=withTimeoutOrNull(30_000L){
+                    while(true){
+                        val n=channel.readAvailable(buf)
+                        if(n<0)break
+                        if(out.size()+n>max){tooLarge=true;break}
+                        out.write(buf,0,n)
+                    }
+                    true
+                }
+                if(ok==null){statusErr=HttpStatusCode.RequestTimeout;byteArrayOf()}
+                else if(tooLarge){statusErr=HttpStatusCode.PayloadTooLarge;byteArrayOf()}
+                else out.toByteArray()
+            }
+        }finally{
+            sem?.release()
+        }
+        statusErr?.let{return call.respond(it)}
         val reply=when("$verb $route"){
             "GET hello"->gate.hello()
             "POST pair/init"->gate.init(ip,body.decodeToString().obj())

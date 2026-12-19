@@ -515,7 +515,7 @@ fun Ui.ImageProfileList() {
                     val host = uri?.host
                     if (
                         host.isNullOrBlank() ||
-                            uri.scheme !in listOf("http", "https") ||
+                            uri.scheme?.lowercase() !in listOf("http", "https") ||
                             uri.userInfo != null ||
                             host.endsWith(".x", ignoreCase = true)
                     ) {

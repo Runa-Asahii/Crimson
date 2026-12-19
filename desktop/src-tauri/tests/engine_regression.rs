@@ -100,3 +100,89 @@ use serde_json::{json,Value as V};use anyhow::Result;
  assert_eq!(hdr["character_name"],"A");
  assert!(hdr["chat_metadata"].is_object());
 }
+#[test]fn redteam_deepest_dive_regressions()->Result<()>{
+ // BF1-P1-01 & BF1-P2-02: snake_case sync on export + useProbability:false
+ let mut book=st_codec::lore(&json!({"name":"B","scan_depth":2,"token_budget":512,"recursive_scanning":false,"max_recursion_steps":1,"entries":[{"uid":1,"key":["kw"],"content":"ok","useProbability":false,"probability":0}]}));
+ assert_eq!(book["entries"][0]["probability"],100);
+ book["scanDepth"]=json!(10);book["tokenBudget"]=json!(4096);book["recursiveScanning"]=json!(true);book["maxRecursionSteps"]=json!(5);
+ let exp=st_codec::export("books",&book);
+ assert_eq!(exp["scan_depth"],10);assert_eq!(exp["token_budget"],4096);assert_eq!(exp["recursive_scanning"],true);assert_eq!(exp["max_recursion_steps"],5);
+ // BF1-P1-02: embeded:/// triple slash import + BF1-P2-03 greetingTitles sanitization
+ let tmp=tempfile::tempdir()?;let store=db::Store::new(tmp.path().into())?;
+ let mut zfiles=std::collections::BTreeMap::new();
+ zfiles.insert("card.json".into(),json!({"spec":"chara_card_v3","data":{"name":"CharX","extensions":{"bar_route":{"greetingTitles":{"0":"开场","bad":123}}},"assets":[{"type":"icon","name":"main","ext":"png","uri":"embeded:///assets/icon/main.png"}]}}).to_string().into_bytes());
+ zfiles.insert("assets/icon/main.png".into(),vec![137,80,78,71,13,10,26,10]);
+ let cid=card_codec::import(&store,&db::backup::archive(zfiles)?)?;
+ let card_row=find(&store.data(),"cards",&cid).clone();
+ assert!(card_row["avatarPath"].as_str().is_some_and(|x|!x.is_empty()));
+ assert_eq!(card_row["greetingTitles"],json!({"0":"开场"}));
+ // BF1-P1-03, BF1-P1-04, BF4-P2-01, BF4-P2-02, BF4-P2-03
+ let d=json!({
+  "cards":[{"id":"c","name":"凌夜","linkedLorebookIds":["b1"]}],
+  "personas":[{"id":"pe","name":"玩家","isDefault":true}],
+  "presets":[{"id":"pr","name":"P","isDefault":true,"blocks":[{"identifier":"main","name":"M","role":"SYSTEM","content":"{{setvar::tone::dark}}SYS","enabled":true,"marker":"MAIN"},{"identifier":"wia","name":"W","role":"SYSTEM","content":"","enabled":true,"marker":"WORLD_INFO_AFTER"},{"identifier":"hist","name":"H","role":"SYSTEM","content":"","enabled":true,"marker":"CHAT_HISTORY"}],"generationSettings":{"postProcessing":"STRICT","assistantPrefill":"<think>","maxContextTokens":8192,"maxResponseTokens":1024}}],
+  "books":[{"id":"b1","name":"B1","scanDepth":2,"entries":[{"uid":1,"keys":["凌夜"],"content":"TONE={{getvar::tone}}","enabled":true,"position":"AFTER_CHAR"}]}],
+  "scripts":[{"id":"s1","findRegex":"/(.+)/g","replaceString":"[U:$1]","placement":["USER_INPUT"],"promptOnly":true,"enabled":true}],
+  "memories":[{"id":"m1","chatId":"h","text":"深海恐惧"}],
+  "prefs":{"vectorConfig":{"enabled":true,"topK":3,"minScore":0.05,"protectRecentMessages":1,"queryMessages":2,"role":"SYSTEM","depth":1,"injectionTemplate":"RAG:{{text}}"}},
+  "nodes":[{"id":"n1","chatId":"h","parentId":null,"role":"SYSTEM","content":"SYS_NOTE"},{"id":"n2","chatId":"h","parentId":"n1","role":"ASSISTANT","content":"{{char}}推开了门，深海恐惧。"}]
+ });
+ let a=prompt_pipeline::assemble(&d,&json!({"id":"h","characterId":"c","activeLeafNodeId":"n2"}),&V::Null);
+ let msgs=list(&a["messages"]);
+ let full=a["messages"].to_string();
+ assert!(full.contains("TONE=dark"),"MAIN setvar must precede WORLD_INFO getvar: {full}");
+ assert!(!full.contains("[U:SYS_NOTE]"),"SYSTEM history must skip USER_INPUT regex: {full}");
+ assert_eq!(full.matches("深海恐惧").count(),2,"pinned memory must not be duplicated by RAG (1 pinned + 1 history): {full}");
+ let roles:Vec<&str>=msgs.iter().map(|m|s(&m["role"])).collect();
+ for w in roles.windows(2){assert!(!(w[0]=="ASSISTANT"&&w[1]=="ASSISTANT"),"consecutive ASSISTANT must not occur: {roles:?}");}
+ // BF1-P2-01 & BF4-P2-04: named captures, $`, $'
+ let mut m=macro_engine::Macros::default();
+ assert_eq!(regex_engine::apply(&json!({"findRegex":"/(?<hp>\\d+)\\/\\d+/g","replaceString":"HP:$<hp> [$`|$']"}),"a 42/100 b",0,&mut m)?,"a HP:42 [a | b] b");
+ // BF1-P3-01: roll invalid preserved, random empty skipped
+ assert_eq!(m.expand("{{roll:bad}}",true),"{{roll:bad}}");
+ assert_eq!(m.expand("{{random::::only::}}",true),"only");
+ // BF4-P2-07: extension_manifest js:"" & backslash & name/homepage
+ let ext=extension_manifest::parse(&json!({"name":"ExtName","js":"","css":"dist\\app.css","homepage":"https://example.com"}),"myext","https://github.com/a/b","main")?;
+ assert_eq!(ext["jsEntry"],"index.js");assert_eq!(ext["cssEntry"],"dist/app.css");assert_eq!(ext["displayName"],"ExtName");assert_eq!(ext["homePage"],"https://example.com");
+ // BF4-P2-05: Ollama omits think when false, Gemini allows budget 0
+ let (_,ollama_body)=network::providers::payload(tmp.path(),&json!({"providerType":"OLLAMA","baseUrl":"http://127.0.0.1:11434/api","modelId":"qwen"}),&json!({"enableThinking":false,"stream":false,"maxResponseTokens":64}),&json!({"messages":[{"role":"USER","content":"hi"}]}))?;
+ assert!(ollama_body.get("think").is_none());
+ let (_,gemini_body)=network::providers::payload(tmp.path(),&json!({"providerType":"GEMINI","baseUrl":"https://generativelanguage.googleapis.com","modelId":"gemini-2.5-flash"}),&json!({"enableThinking":true,"thinkingBudgetTokens":0,"stream":false,"maxResponseTokens":64}),&json!({"messages":[{"role":"USER","content":"hi"}]}))?;
+ assert_eq!(gemini_body["generationConfig"]["thinkingConfig"]["thinkingBudget"],0);
+ // BF2-P2-01: 7-day expired card cleanup keeps shared/global lorebook
+ let tmp2=tempfile::tempdir()?;
+ {
+  let s2=db::Store::new(tmp2.path().into())?;
+  s2.edit(|d|{
+   db::put(d,"books",json!({"id":"b_shared","name":"S","isGlobal":true}))?;
+   db::put(d,"books",json!({"id":"b_linked","name":"L","isGlobal":false}))?;
+   db::put(d,"cards",json!({"id":"c_exp1","name":"E1","embeddedLorebookId":"b_shared","deletedAt":now()-8*86_400_000}))?;
+   db::put(d,"cards",json!({"id":"c_exp2","name":"E2","embeddedLorebookId":"b_linked","deletedAt":now()-8*86_400_000}))?;
+   db::put(d,"cards",json!({"id":"c_keep","name":"K","linkedLorebookIds":["b_linked"]}))?;
+   Ok(())
+  })?;
+ }
+ let s2_reopen=db::Store::new(tmp2.path().into())?;
+ let d_now=s2_reopen.data();
+ assert!(list(&d_now["books"]).iter().any(|x|x["id"]=="b_shared"),"global lorebook must survive expired card purge");
+ assert!(list(&d_now["books"]).iter().any(|x|x["id"]=="b_linked"),"linked lorebook must survive expired card purge");
+ assert!(!list(&d_now["cards"]).iter().any(|x|x["id"]=="c_exp1"||x["id"]=="c_exp2"));
+ // Verify stream_parser linear O(N) & <think> strip
+ let mut p=network::stream_parser::Parser::default();
+ for _ in 0..5000{p.line(b"data: x")?;}
+ assert_eq!(regex_engine::split("<think>secret</think>hello")["text"],"hello");
+ // SO-P2-04: double-colon {{roll::2d6}} in Windows macro_engine
+ let rolled:i64=m.expand("{{roll::2d6}}",true).parse()?;
+ assert!((2..=12).contains(&rolled));
+ assert_eq!(m.expand("{{roll::bad}}",true),"{{roll::bad}}");
+ // SO-P2-06: multi-line pretty-printed SSE JSON with inner standalone `{` line
+ let mut p2=network::stream_parser::Parser::default();
+ for ln in [b"data: {" as &[u8],b"data:   \"candidates\": [",b"data:     {",b"data:       \"content\": {\"parts\": [{\"text\": \"Hello\"}]}",b"data:     }",b"data:   ]",b"data: }",b""]{p2.line(ln)?;}
+ assert_eq!(p2.text,"Hello");
+ // SO-P3-05: exporting probability < 100 resets useProbability to true
+ let mut prob_book=st_codec::lore(&json!({"name":"P","entries":[{"uid":1,"key":["k"],"content":"v","useProbability":false,"probability":30}]}));
+ prob_book["entries"][0]["probability"]=json!(50);
+ let prob_exp=st_codec::export("books",&prob_book);
+ assert_eq!(prob_exp["entries"][0]["useProbability"],true);
+ Ok(())
+}

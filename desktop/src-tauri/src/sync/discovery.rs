@@ -30,12 +30,8 @@ pub async fn serve(sync:Arc<Sync>)->Result<()>{
  let dev_id=s(&v["deviceId"]).to_owned();
  let new_host=addr.ip().to_string();
  let new_port=num(&v["httpPort"],47292).clamp(1,65535) as u16;
- v["host"]=json!(&new_host);v["seen"]=json!(now());sync.found.lock().insert(dev_id.clone(),v);
- if let Ok(mut peer)=sync.peer(&dev_id){
-  if peer.last_host!=new_host||peer.last_port!=new_port{
-   peer.last_host=new_host;peer.last_port=new_port;
-   let _=sync.store.pair(&peer);
-  }
- }}}}
+ v["host"]=json!(&new_host);v["httpPort"]=json!(new_port);v["seen"]=json!(now());
+ // UDP 广播未鉴权，仅写入内存态临时候选；须经 HMAC 校验握手成功后才能持久化到 paired_devices。
+ sync.found.lock().insert(dev_id,v);}}}
  }}
 }

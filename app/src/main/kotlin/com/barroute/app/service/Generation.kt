@@ -49,6 +49,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
@@ -385,7 +386,7 @@ constructor(
                     if (thought.isNotBlank() && (body.isEmpty() || thoughtMs == null)) {
                         thoughtMs = t - start
                     }
-                    live.value = live.value.copy(content = body, reasoning = thought)
+                    live.update { it.copy(content = body, reasoning = thought) }
                     if (t - last > 700) {
                         notice(body.length)
                         last = t
@@ -524,7 +525,7 @@ constructor(
         val summary = repo.ask(profile, prompt).trim()
         if (summary.isNotBlank()) {
             repo.update {
-                val ch = chats.firstOrNull { it.id == chatId } ?: return@update this
+                val ch = chats.firstOrNull { it.id == chatId && it.deletedAt == null } ?: return@update this
                 put(ch.copy(summaryText = summary, summaryUpToCount = chain.size, updatedAt = now()))
             }
         }
@@ -550,7 +551,7 @@ class GenerationForegroundService : Service() {
             )
         return NotificationCompat.Builder(this, "generation")
             .setSmallIcon(R.drawable.bar_route)
-            .setContentTitle("Bar Route · 正在生成")
+            .setContentTitle("Crimson · 正在生成")
             .setContentText("已生成 $count 字")
             .setOnlyAlertOnce(true)
             .setOngoing(true)

@@ -278,9 +278,10 @@ fun Ui.Bubble(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         node.imagePaths.forEach { imgPath ->
-                            if (File(imgPath).isFile) {
+                            val imgFile = remember(imgPath) { File(imgPath).takeIf { it.isFile } }
+                            if (imgFile != null) {
                                 AsyncImage(
-                                    File(imgPath),
+                                    imgFile,
                                     "附带图片",
                                     Modifier.height(110.dp)
                                         .widthIn(min = 76.dp, max = 180.dp)
@@ -292,7 +293,7 @@ fun Ui.Bubble(
                     }
                 }
                 if (editing) {
-                    var raw by remember(node.id) { mutableStateOf(node.content) }
+                    var raw by remember(node.id, editing, node.content) { mutableStateOf(node.content) }
                     Field("编辑消息", raw, 3) { raw = it }
                     Strip {
                         Chip("取消") { edit(false) }

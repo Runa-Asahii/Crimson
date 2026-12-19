@@ -58,16 +58,8 @@ class SyncCoordinator @Inject constructor(private val repo:Repository,private va
                                 LanSyncDiscovery.run(gate){ip,v->
                                     val devId=v.str("deviceId")
                                     val devPort=v.num("httpPort",47292)
+                                    // UDP 广播未鉴权，仅写入内存态临时候选；须经 manifest AES-GCM 双向验证通过后再持久化
                                     found.update{it+(devId to v.patch{put("address",formatAddr(ip,devPort));put("seen",now())})}
-                                    // Refresh paired peer's IP/port automatically on DHCP change
-                                    launch{
-                                        runCatching{
-                                            val existing=storage.paired(devId)
-                                            if(existing.peer.lastHost!=ip||existing.peer.lastPort!=devPort){
-                                                storage.add(existing.copy(peer=existing.peer.copy(lastHost=ip,lastPort=devPort)))
-                                            }
-                                        }
-                                    }
                                 }
                             }catch(e:CancellationException){throw e}
                             catch(_:Exception){log("广播不可用，可手动输入地址")}
@@ -79,7 +71,10 @@ class SyncCoordinator @Inject constructor(private val repo:Repository,private va
             }
             launch{
                 combine(enabled,storage.peers){port,peers->peers.filter{port!=null&&it.autoSyncEnabled}.map{it.copy(lastSyncAt=0)}}
-                    .distinctUntilChanged().collectLatest{peers->coroutineScope{
+                    .distinctUntilChanged().collectLatest{peers->
+                        val activeIds=peers.map{it.deviceId}.toSet()
+                        outboundOnline.update{it.intersect(activeIds)}
+                        coroutineScope{
                         val myId=storage.config.syncDeviceId
                         peers.forEach{p->launch{
                             if(myId>p.deviceId)delay(350)
@@ -88,21 +83,40 @@ class SyncCoordinator @Inject constructor(private val repo:Repository,private va
                                     delay(2000)
                                     continue
                                 }
-                                client.watch(p.deviceId,{on->outboundOnline.update{if(on)it+p.deviceId else it-p.deviceId}},::log)
+                                client.watch(
+                                    p.deviceId,
+                                    {on->outboundOnline.update{if(on)it+p.deviceId else it-p.deviceId}},
+                                    ::log,
+                                    candidateProvider={found.value[p.deviceId]?.takeIf{v->(now()-((v["seen"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toLongOrNull()?:0L)) in 0L..60_000L}?.let{v->v.str("address").let{addr->
+                                        val h=addr.substringBeforeLast(':').removeSurrounding("[","]")
+                                        val pt=addr.substringAfterLast(':').toIntOrNull()
+                                        if(h.isNotBlank()&&pt!=null)h to pt else null
+                                    }}}
+                                )
                             }
                         }}
                     }}
             }
         }
     }
+    private val taskLock=Any()
+    private var activeTasks=0
     private fun task(block:suspend ()->String){scope.launch{
-        busy.value=true
+        synchronized(taskLock){activeTasks++;busy.value=true}
         try{log(block())}catch(e:CancellationException){throw e}catch(e:Exception){
             log(if(e.message=="GENERATION_IN_PROGRESS")"生成中，已拒绝覆盖" else "操作失败，请检查局域网、配对码、设备时间与可用空间")
-        }finally{busy.value=false}
+        }finally{synchronized(taskLock){activeTasks=(activeTasks-1).coerceAtLeast(0);busy.value=activeTasks>0}}
     }}
     fun pair(ip:String,pin:String)=task{client.pair(ip.trim(),pin.trim());"配对成功"}
-    fun perform(p:Peer,mode:String)=task{client.sync(p.deviceId,mode)}
+    fun perform(p:Peer,mode:String)=task{
+        val cand=found.value[p.deviceId]?.takeIf{v->(now()-((v["seen"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toLongOrNull()?:0L)) in 0L..60_000L}?.let{v->
+            val addr=v.str("address")
+            val h=addr.substringBeforeLast(':').removeSurrounding("[","]")
+            val pt=addr.substringAfterLast(':').toIntOrNull()
+            if(h.isNotBlank()&&pt!=null)h to pt else null
+        }
+        client.sync(p.deviceId,mode,candidate=cand)
+    }
     fun change(p:Peer)=task{
         storage.add(storage.paired(p.deviceId).copy(peer=p))
         if(p.autoSyncEnabled)repo.prefs.change{it.copy(syncServerEnabled=true)}

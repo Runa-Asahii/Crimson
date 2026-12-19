@@ -398,36 +398,49 @@ fun Ui.Branches(chat: ChatSession, close: () -> Unit) {
     }
     marks.forEach { m ->
         Glass {
-            val preview =
-                nodes
-                    .find { it.id == m.leafNodeId }
-                    ?.content
-                    ?.let { RegexEngine.splitOptions(it).first }
-                    .orEmpty()
-            Item(m.title, preview) { jump(m.leafNodeId) }
+            val target = nodes.find { it.id == m.leafNodeId }
+            val preview = target?.content?.let { RegexEngine.splitOptions(it).first }.orEmpty()
+            Item(m.title, if (target != null) preview else "节点已不存在") {
+                if (target != null) jump(m.leafNodeId)
+            }
             Chip("删除书签") { update { without(m) } }
         }
     }
     Label("分支树")
-    val parents = nodes.map { it.parentId }.toSet()
-    nodes
-        .filter { it.id !in parents }
-        .forEach { leaf ->
-            val path = TreeTraversal.chain(nodes, leaf.id)
-            val route =
-                path
-                    .filter { TreeTraversal.siblings(nodes, it).size > 1 }
-                    .joinToString(" › ") { "${it.siblingOrder + 1}" }
-            Item(
-                "└ " +
-                    route.ifEmpty { "主线" } +
-                    "  ·  ${path.size} 楼" +
-                    if (leaf.id == chat.activeLeafNodeId) "  ✓" else "",
-                RegexEngine.splitOptions(leaf.content).first,
-            ) {
-                jump(leaf.id)
-            }
+    val branchLeaves =
+        remember(nodes) {
+            val parents = nodes.mapTo(HashSet()) { it.parentId }
+            val byId = nodes.associateBy { it.id }
+            val childCounts = nodes.groupingBy { it.parentId }.eachCount()
+            nodes
+                .filter { it.id !in parents }
+                .map { leaf ->
+                    val path = mutableListOf<com.barroute.engine.model.MessageNode>()
+                    var cur: com.barroute.engine.model.MessageNode? = leaf
+                    val seen = HashSet<String>()
+                    while (cur != null && seen.add(cur.id)) {
+                        path.add(cur)
+                        cur = cur.parentId?.let { byId[it] }
+                    }
+                    path.reverse()
+                    val route =
+                        path
+                            .filter { (childCounts[it.parentId] ?: 0) > 1 }
+                            .joinToString(" › ") { "${it.siblingOrder + 1}" }
+                    Triple(leaf, route, path.size)
+                }
         }
+    branchLeaves.forEach { (leaf, route, size) ->
+        Item(
+            "└ " +
+                route.ifEmpty { "主线" } +
+                "  ·  $size 楼" +
+                if (leaf.id == chat.activeLeafNodeId) "  ✓" else "",
+            RegexEngine.splitOptions(leaf.content).first,
+        ) {
+            jump(leaf.id)
+        }
+    }
 }
 
 @Composable

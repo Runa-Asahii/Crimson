@@ -40,6 +40,18 @@ import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.compose.material.icons.rounded.SystemUpdate
+import com.barroute.app.service.AppUpdateEntryPoint
+import com.barroute.app.service.UpdatePhase
+import dagger.hilt.android.EntryPointAccessors
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
@@ -121,7 +133,7 @@ fun Ui.Studio() {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                "Bar Route",
+                "Crimson",
                 fontFamily = FontFamily.Serif,
                 fontSize = 17.sp,
                 fontWeight = FontWeight.SemiBold,
@@ -180,6 +192,8 @@ fun Ui.Studio() {
                     }
                 }
             }
+
+            AppUpdateSection()
 
             // 全部酒馆核心引擎永远常驻可见，绝不为了极简削减或藏死任何功能
             Caption("酒馆核心引擎（完整兼容 ST）")
@@ -400,19 +414,7 @@ fun Ui.AppearanceScreen() {
                 if (pref.globalBgPath != null)
                     CompactPill("清除全局背景图") { preference { it.copy(globalBgPath = null) } }
                 CompactPill("一键恢复默认配置") {
-                    preference {
-                        it.copy(
-                            theme = 0,
-                            fontSize = 13.5f,
-                            lineHeightMultiplier = 1.48f,
-                            paragraphCompact = true,
-                            cardOpacity = 0.72f,
-                            cardBorderVisible = false,
-                            cardRadiusDp = 10,
-                            bgDim = 0.24f,
-                            bgBlurDp = 0,
-                        )
-                    }
+                    preference { it.resetAppearance() }
                     toast("已恢复默认配置")
                 }
             }
@@ -538,7 +540,7 @@ fun Ui.BackupScreen() {
     var include by rememberSaveable { mutableStateOf(false) }
     var confirm by remember { mutableStateOf<String?>(null) }
     var purge by remember { mutableStateOf<Any?>(null) }
-    val export = writer("BarRoute-${now()}.zip") { backup.export(it, include) }
+    val export = writer("Crimson-${now()}.zip") { backup.export(it, include) }
     val restore =
         rememberLauncherForActivityResult(OpenDocument()) { uri ->
             if (uri != null)
@@ -606,8 +608,132 @@ fun Ui.BackupScreen() {
         }
     purge?.let { v ->
         Confirm("永久删除？", "相关存档也会被移除，无法撤销。", { purge = null }) {
-            update { if (v is CharacterCard) purge(v) else without(v) }
+            update {
+                when (v) {
+                    is CharacterCard -> purge(v)
+                    is ChatSession -> purge(v)
+                    else -> without(v)
+                }
+            }
             purge = null
+        }
+    }
+}
+
+@Composable
+fun Ui.AppUpdateSection() {
+    val context = LocalContext.current
+    val coordinator =
+        remember(context) {
+            EntryPointAccessors.fromApplication(
+                    context.applicationContext,
+                    AppUpdateEntryPoint::class.java,
+                )
+                .appUpdateCoordinator()
+        }
+    val state by coordinator.state.collectAsState()
+    var showDialog by rememberSaveable { mutableStateOf(false) }
+    var awaitingPermission by rememberSaveable { mutableStateOf(false) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer =
+            LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_RESUME && awaitingPermission && coordinator.canInstall()) {
+                    awaitingPermission = false
+                    act { coordinator.install() }
+                }
+            }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    LaunchedEffect(Unit) {
+        if (coordinator.check(false)) showDialog = true
+    }
+    fun startInstall() {
+        if (!coordinator.canInstall()) {
+            awaitingPermission = true
+            coordinator.markPermissionPending()
+            runCatching { context.startActivity(coordinator.installPermissionIntent()) }
+                .onFailure { toast("无法打开安装权限设置") }
+        } else {
+            act { coordinator.install() }
+        }
+    }
+    Glass {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Icon(Icons.Rounded.SystemUpdate, null, Modifier.size(20.dp), tint = ink.primary)
+            Label("应用更新")
+            Spacer(Modifier.weight(1f))
+            Caption("当前版本 " + coordinator.currentVersion)
+        }
+        if (state.available) {
+            Text(
+                "发现新版本 " + state.latestVersion + if (state.ignored) "（已忽略）" else "",
+                color = ink.primary,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+        } else if (state.message.isNotBlank() && state.phase != UpdatePhase.DOWNLOADING) {
+            Caption(state.message)
+        }
+        Toggle("启动时自动检查更新", pref.autoCheckAppUpdates) { on ->
+            preference { it.copy(autoCheckAppUpdates = on) }
+        }
+        Caption("默认关闭。开启后，应用启动时最多每 24 小时通过 HTTPS 请求一次 GitHub Releases 接口（api.github.com）获取最新版本号；不会上传任何本地数据。")
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            CompactPill(if (state.phase == UpdatePhase.CHECKING) "检查中…" else "检查更新", chosen = true) {
+                act {
+                    coordinator.check(true)
+                    if (coordinator.state.value.available) showDialog = true
+                    else if (coordinator.state.value.message.isNotBlank()) toast(coordinator.state.value.message)
+                }
+            }
+            if (state.available) CompactPill("查看更新") { showDialog = true }
+        }
+    }
+    if (showDialog && state.latestVersion.isNotBlank()) {
+        Sheet("发现新版本 " + state.latestVersion, dismiss = { if (state.phase != UpdatePhase.DOWNLOADING) showDialog = false }) {
+            Caption("当前版本 " + state.currentVersion + " → 最新版本 " + state.latestVersion + (if (state.assetSize > 0) " · " + String.format(java.util.Locale.ROOT, "%.1f MB", state.assetSize / 1048576.0) else ""))
+            Text(
+                state.notes.ifBlank { "本次发布未提供更新日志。" },
+                color = ink.text,
+                fontSize = 13.sp,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            when (state.phase) {
+                UpdatePhase.DOWNLOADING -> {
+                    LinearProgressIndicator(progress = { state.percent / 100f }, modifier = Modifier.fillMaxWidth())
+                    Caption("正在下载更新包… " + state.percent + "%")
+                }
+                UpdatePhase.VERIFIED -> Caption("SHA-256 校验通过")
+                UpdatePhase.NEEDS_INSTALL_PERMISSION -> Caption("需要在系统设置中允许 Crimson「安装未知应用」，授权后返回即可继续安装。")
+                UpdatePhase.LAUNCHED -> Caption("已打开系统安装器，请确认安装。")
+                UpdatePhase.ERROR -> Text(state.message, color = ink.primary, fontSize = 13.sp)
+                else -> Unit
+            }
+            Caption("下载全程仅通过 HTTPS 访问 GitHub 官方发布地址，安装前强制校验 SHA-256；校验失败会立即删除下载文件。")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                when (state.phase) {
+                    UpdatePhase.VERIFIED, UpdatePhase.NEEDS_INSTALL_PERMISSION, UpdatePhase.LAUNCHED ->
+                        CompactPill("安装", chosen = true) { startInstall() }
+                    UpdatePhase.DOWNLOADING -> CompactPill("下载中…") {}
+                    else ->
+                        CompactPill("下载并安装", chosen = true) {
+                            act {
+                                if (coordinator.download()) startInstall()
+                            }
+                        }
+                }
+                CompactPill("忽略此版本") {
+                    if (state.phase != UpdatePhase.DOWNLOADING) {
+                        act {
+                            coordinator.ignore()
+                            showDialog = false
+                            toast("已忽略版本 " + state.latestVersion)
+                        }
+                    }
+                }
+            }
         }
     }
 }

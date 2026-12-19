@@ -7,14 +7,13 @@ pub fn can_reuse_chat_profile(p:&V)->bool{
  if p["providerType"]!="OPENAI_COMPAT"{return false}
  let Ok(u)=url::Url::parse(endpoint(p)) else {return false};
  let Some(h)=u.host_str().map(|x|x.to_ascii_lowercase()) else {return false};
- ["api.siliconflow.cn","api.siliconflow.com","api.openai.com","api.x.ai","api.together.xyz"].iter().any(|d|h==*d||h.ends_with(&format!(".{d}")))
+ ["api.siliconflow.cn","api.siliconflow.com","api.openai.com","api.x.ai","api.together.xyz","api.together.ai","api.fireworks.ai","api.novita.ai"].iter().any(|d|h==*d||h.ends_with(&format!(".{d}")))
 }
 pub fn reused_model_hint(p:&V)->&'static str{
  if p["providerType"]=="GEMINI"{return "gemini-2.0-flash-exp-image-generation"}
  let h=url::Url::parse(endpoint(p)).ok().and_then(|u|u.host_str().map(|x|x.to_ascii_lowercase())).unwrap_or_default();
- if h.contains("siliconflow"){"black-forest-labs/FLUX.1-schnell"}
+ if h.contains("siliconflow")||h.contains("together"){"black-forest-labs/FLUX.1-schnell"}
  else if h=="api.x.ai"{"grok-2-image"}
- else if h=="api.together.xyz"{"black-forest-labs/FLUX.1-schnell"}
  else{"gpt-image-1"}
 }
 pub fn workflow(p:&V,v:&V)->Result<V>{

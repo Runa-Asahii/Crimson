@@ -12,7 +12,6 @@ dependencies {
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.kotlinx.coroutines.core)
     implementation(libs.okhttp)
-    implementation(libs.okhttp.sse)
     implementation("io.ktor:ktor-server-cio-jvm:2.3.13")
     implementation("io.ktor:ktor-server-websockets-jvm:2.3.13")
     testImplementation(libs.junit)

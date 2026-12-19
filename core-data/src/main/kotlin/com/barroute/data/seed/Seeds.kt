@@ -200,7 +200,7 @@ object Seeds {
             CharacterCard(
                 id,
                 name = "凌夜",
-                description = "Bar Route 吧台侍者。话不多，却记得每一位客人的故事。",
+                description = "Crimson 吧台侍者。话不多，却记得每一位客人的故事。",
                 personality = "温和、机敏，偶尔说些冷笑话。",
                 scenario = "河畔的夜航酒吧，窗外有灯船经过。",
                 firstMessage =
@@ -211,7 +211,7 @@ object Seeds {
                     ),
                 greetingTitles = mapOf(0 to "骤雨来客", 1 to "打烊前的爵士"),
                 tags = listOf("都市", "演示"),
-                creator = "Bar Route",
+                creator = "Crimson",
                 avatarPath = cover.path,
                 embeddedLorebookId = book.id,
                 createdAt = now(),

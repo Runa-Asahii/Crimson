@@ -166,7 +166,7 @@ object SlashCommandEngine {
                                 (if (rawCount.isEmpty()) 1 else rawCount.toIntOrNull() ?: 1)
                                     .coerceIn(1, 200)
                             val faces = m.groupValues[2].toIntOrNull()?.coerceIn(1, 1_000_000) ?: 20
-                            val mod = m.groupValues[3].toLongOrNull() ?: 0L
+                            val mod = (m.groupValues[3].toLongOrNull() ?: 0L).coerceIn(-1_000_000_000L, 1_000_000_000L)
                             val rolls = List(count) { (random.nextInt(faces) + 1).toLong() }
                             val total = rolls.sum() + mod
                             val modLabel =

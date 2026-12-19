@@ -38,13 +38,25 @@ pub fn normalized(data:&mut V)->Result<()>{
  let mut keep_inspect:HashSet<String>=HashSet::new();
  for (_,mut items) in inspect_by_chat{items.sort_by_key(|x|std::cmp::Reverse(x.0));for (_,nid) in items.into_iter().take(5){keep_inspect.insert(nid);}}
  for n in data["nodes"].as_array_mut().unwrap(){if !n["inspectionJson"].is_null()&&!keep_inspect.contains(&id(n)){n["inspectionJson"]=V::Null;}}
- let nodes=data["nodes"].clone();
+ let mut valid_ids_by_chat:HashMap<String,HashSet<String>>=HashMap::new();
+ let mut parents_by_chat:HashMap<String,HashSet<String>>=HashMap::new();
+ let mut leaves_by_chat:HashMap<String,Vec<(i64,String,String)>>=HashMap::new();
+ for n in list(&data["nodes"]).iter().filter(|v|v["deletedAt"].is_null()){
+  let cid=s(&n["chatId"]).to_owned();
+  let nid=id(n);
+  valid_ids_by_chat.entry(cid.clone()).or_default().insert(nid.clone());
+  if let Some(pid)=n["parentId"].as_str(){parents_by_chat.entry(cid.clone()).or_default().insert(pid.to_owned());}
+  leaves_by_chat.entry(cid).or_default().push((num(&n["updatedAt"],0),nid,s(&n["parentId"]).to_owned()));
+ }
  for c in data["chats"].as_array_mut().unwrap(){
- let valid=|v:&&V|v["chatId"]==c["id"]&&v["deletedAt"].is_null();
- if !list(&nodes).iter().filter(valid).any(|v|v["id"]==c["activeLeafNodeId"]){
- let parents:HashSet<_>=list(&nodes).iter().filter(valid).map(|n|s(&n["parentId"])).collect();
- let leaf=list(&nodes).iter().filter(valid).filter(|n|!parents.contains(s(&n["id"]))).max_by_key(|n|(num(&n["updatedAt"],0),id(n))).map(id);c["activeLeafNodeId"]=json!(leaf);
- }}
+  let cid=s(&c["id"]);
+  let leaf_ok=c["activeLeafNodeId"].as_str().is_some_and(|lid|valid_ids_by_chat.get(cid).is_some_and(|set|set.contains(lid)));
+  if !leaf_ok{
+   let parents=parents_by_chat.get(cid);
+   let leaf=leaves_by_chat.get(cid).and_then(|xs|xs.iter().filter(|(_,nid,_)|parents.is_none_or(|p|!p.contains(nid))).max_by_key(|(ts,nid,_)|(*ts,nid.as_str())).map(|(_,nid,_)|nid.clone()));
+   c["activeLeafNodeId"]=json!(leaf);
+  }
+ }
  let snaps=data["snapshots"].as_array_mut().unwrap();snaps.sort_by_key(|v|std::cmp::Reverse(num(&v["createdAt"],0)));let mut counts=HashMap::new();snaps.retain(|v|{let n=counts.entry((v["targetType"].clone(),v["targetId"].clone())).or_insert(0);*n+=1;*n<=20});
  Ok(())
 }
@@ -61,14 +73,23 @@ impl Store{
  for (query,dead) in [("SELECT tableName,entityId,updatedAt,contentHash FROM sync_meta",false),("SELECT tableName,entityId,deletedAt,originDeviceId FROM sync_tombstones",true)]{
  let mut st=conn.prepare(query)?;let mut rows=st.query([])?;while let Some(r)=rows.next()?{let t:String=r.get(0)?;let k:String=r.get(1)?;let tm:i64=r.get(2)?;let x:String=r.get(3)?;
  if !dead||tm>=now()-90*86400000{meta.entry(t).or_default().insert(k.clone(),if dead{Stamp::dead(k,tm)}else{Stamp::new(k,tm,x)});}}}
- let path=root.join("preferences.json");data["prefs"]=if path.exists(){serde_json::from_slice(&fs::read(path)?)?}else{prefs::init()};
+ let path=root.join("preferences.json");data["prefs"]=if path.exists(){let mut p=serde_json::from_slice(&fs::read(path)?)?;prefs::migrate_if_needed(&mut p);p}else{prefs::init()};
  let store=Arc::new(Self{root,db:Mutex::new(Db{conn,data,meta}),generating:AtomicBool::new(false),stop:tokio::sync::Notify::new(),changes:tokio::sync::broadcast::channel(64).0,injections:Mutex::new(json!({})),speech:Mutex::new(None),speech_seq:AtomicU64::new(0)});
  store.edit(|d|{
   let expired_cards:HashSet<String>=list(&d["cards"]).iter().filter(|v|num(&v["deletedAt"],i64::MAX)<=now()-604800000).filter_map(|v|v["embeddedLorebookId"].as_str().map(str::to_owned)).collect();
   for k in ["nodes","chats","cards"]{d[k].as_array_mut().unwrap().retain(|v|num(&v["deletedAt"],i64::MAX)>now()-604800000)}
   if !expired_cards.is_empty(){
-   let used:HashSet<String>=list(&d["cards"]).iter().filter_map(|v|v["embeddedLorebookId"].as_str().map(str::to_owned)).collect();
-   d["books"].as_array_mut().unwrap().retain(|b|!(expired_cards.contains(s(&b["id"]))&&!used.contains(s(&b["id"]))));
+   let mut used:HashSet<String>=HashSet::new();
+   let alive_cards:HashSet<String>=list(&d["cards"]).iter().map(id).collect();
+   for v in list(&d["cards"]){
+    if let Some(eid)=v["embeddedLorebookId"].as_str(){used.insert(eid.to_owned());}
+    for lid in list(&v["linkedLorebookIds"]){if let Some(x)=lid.as_str(){used.insert(x.to_owned());}}
+   }
+   for ch in list(&d["chats"]){
+    if !alive_cards.contains(s(&ch["characterId"])){continue}
+    for lid in list(&ch["linkedLorebookIds"]){if let Some(x)=lid.as_str(){used.insert(x.to_owned());}}
+   }
+   d["books"].as_array_mut().unwrap().retain(|bk|!(expired_cards.contains(s(&bk["id"]))&&!b(&bk["isGlobal"])&&!used.contains(s(&bk["id"]))));
   }
   seeds::initialize(d);Ok(())
  })?;
@@ -76,6 +97,7 @@ impl Store{
  }
  pub fn busy(&self)->bool{self.generating.load(Ordering::SeqCst)}
  pub fn data(&self)->V{self.db.lock().data.clone()}
+ pub fn read<T>(&self,f:impl FnOnce(&V)->T)->T{f(&self.db.lock().data)}
  pub fn edit<T>(&self,f:impl FnOnce(&mut V)->Result<T>)->Result<T>{
  let mut db=self.db.lock();let mut d=db.data.clone();let ret=f(&mut d)?;self.commit(&mut db,d,None)?;Ok(ret)
  }
@@ -133,9 +155,16 @@ impl Store{
  else{tx.execute("INSERT INTO sync_meta VALUES(?,?,?,?)",params![t,key,m.updated_at,m.hash])?;}
  }}
  if remote{for (t,rows) in &db.meta{for key in rows.keys(){if !meta.get(t).is_some_and(|m|m.contains_key(key)){for table in ["sync_meta","sync_tombstones"]{tx.execute(&format!("DELETE FROM {table} WHERE tableName=? AND entityId=?"),params![t,key])?;}}}}}
- if d["prefs"]!=db.data["prefs"]||!self.root.join("preferences.json").exists(){media::write(&self.root,"preferences.json",&serde_json::to_vec(&d["prefs"])?)?;}
- tx.commit()?;db.meta=meta;db.data=d;
- if !remote&&!dirty.is_empty(){dirty.sort();dirty.dedup();let _=self.changes.send(json!({"type":"delta","originDeviceId":db.data["prefs"]["syncDeviceId"],"tables":dirty,"maxUpdatedAt":ts}));}
+ tx.commit()?;
+ let prefs_dirty=d["prefs"]!=db.data["prefs"]||!self.root.join("preferences.json").exists();
+ let prefs_bytes=if prefs_dirty{Some(serde_json::to_vec(&d["prefs"])?)}else{None};
+ let next_prefs=d["prefs"].clone();
+ let origin_id=next_prefs["syncDeviceId"].clone();
+ d["prefs"]=db.data["prefs"].clone();
+ db.meta=meta;db.data=d;
+ if let Some(bytes)=prefs_bytes{media::write(&self.root,"preferences.json",&bytes)?;}
+ db.data["prefs"]=next_prefs;
+ if !remote&&!dirty.is_empty(){dirty.sort();dirty.dedup();let _=self.changes.send(json!({"type":"delta","originDeviceId":origin_id,"tables":dirty,"maxUpdatedAt":ts}));}
  Ok(())
  }
  pub fn peers(&self)->Result<Vec<Peer>>{let db=self.db.lock();let mut stmt=db.conn.prepare("SELECT * FROM paired_devices")?;

@@ -306,7 +306,10 @@ object StCodec {
                     position = LorePosition.entries.getOrElse(posOrdinal) { LorePosition.BEFORE_CHAR },
                     depth = x.num("depth", 4),
                     role = parseLoreRole(x.str("role")),
-                    probability = x.num("probability", 100).coerceIn(0, 100),
+                    probability =
+                        if (x.bool("useProbability", x.bool("use_probability", true)))
+                            x.num("probability", 100).coerceIn(0, 100)
+                        else 100,
                     scanDepth = parsedScanDepth,
                     excludeRecursion = x.bool("excludeRecursion", x.bool("exclude_recursion")),
                     preventRecursion = x.bool("preventRecursion", x.bool("prevent_recursion")),
@@ -333,11 +336,22 @@ object StCodec {
         val o = l.rawExtensionsJson.safeObj() ?: JsonObject(emptyMap())
         val old = entries(o).mapIndexed { i, v -> v.num("uid", v.num("id", i)) to v }.toMap()
         val usedUids = mutableSetOf<Int>()
-        var nextUid = (l.entries.maxOfOrNull { it.uid } ?: -1) + 1
+        val existingUids = l.entries.mapTo(mutableSetOf()) { it.uid }
+        val maxUid = l.entries.maxOfOrNull { it.uid }
+        var nextUid = if (maxUid == null || maxUid == Int.MAX_VALUE) 0 else maxUid + 1
+        fun allocUid(): Int {
+            while (nextUid in usedUids || nextUid in existingUids) {
+                nextUid = if (nextUid == Int.MAX_VALUE) 0 else nextUid + 1
+            }
+            usedUids.add(nextUid)
+            val allocated = nextUid
+            nextUid = if (nextUid == Int.MAX_VALUE) 0 else nextUid + 1
+            return allocated
+        }
         val items = linkedMapOf<String, JsonObject>()
         l.entries.forEach { e ->
-            val exportUid = if (usedUids.add(e.uid)) e.uid else nextUid++
-            val raw = old[e.uid] ?: JsonObject(emptyMap())
+            val exportUid = if (usedUids.add(e.uid)) e.uid else allocUid()
+            val raw = (old[e.uid] ?: JsonObject(emptyMap())).let { if (e.scanDepth == null) JsonObject(it - "scan_depth") else it }
             val values =
                 elem(e.copy(uid = exportUid)).jsonObject.patch {
                     put("position", e.position.ordinal)
@@ -358,20 +372,29 @@ object StCodec {
                     put("prevent_recursion", e.preventRecursion)
                     put("selective_logic", e.selectiveLogic.ordinal)
                     put("insertion_order", e.order)
-                    e.scanDepth?.let { put("scan_depth", it) }
+                    if (e.probability < 100) {
+                        put("useProbability", true)
+                        put("use_probability", true)
+                    }
+                    if (e.scanDepth != null) put("scan_depth", e.scanDepth)
                     if (embedded) {
                         put("id", exportUid)
-                        put(
-                            "position",
-                            if (e.position == LorePosition.AFTER_CHAR) "after_char"
-                            else "before_char",
-                        )
+                        when (e.position) {
+                            LorePosition.AFTER_CHAR -> put("position", "after_char")
+                            LorePosition.BEFORE_CHAR -> put("position", "before_char")
+                            else -> put("position", e.position.ordinal)
+                        }
                     }
                     if (embedded || "extensions" in raw)
                         put(
                             "extensions",
-                            raw.mapAt("extensions").patch {
+                            raw.mapAt("extensions").let { if (e.scanDepth == null) JsonObject(it - "scan_depth") else it }.patch {
                                 val existingExt = raw.mapAt("extensions")
+                                if (e.scanDepth != null && "scan_depth" in existingExt) put("scan_depth", e.scanDepth)
+                                if (e.probability < 100) {
+                                    if ("useProbability" in existingExt) put("useProbability", true)
+                                    if ("use_probability" in existingExt) put("use_probability", true)
+                                }
                                 values.forEach { (k, v) ->
                                     if (
                                         k in existingExt ||
@@ -396,8 +419,11 @@ object StCodec {
             put("name", l.name)
             put("description", l.description)
             put("scan_depth", l.scanDepth)
+            put("scanDepth", l.scanDepth)
             put("token_budget", l.tokenBudget)
+            put("tokenBudget", l.tokenBudget)
             put("recursive_scanning", l.recursiveScanning)
+            put("recursiveScanning", l.recursiveScanning)
             put("max_recursion_steps", l.maxRecursionSteps)
             put("maxRecursionSteps", l.maxRecursionSteps)
             put(

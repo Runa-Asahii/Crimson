@@ -157,6 +157,7 @@
 
   // 兼容通过 postMessage 向父框架通信的酒馆前端卡片
   window.addEventListener('message', function(ev) {
+    if (ev.source !== window && ev.source !== window.parent) return;
     const d = ev && ev.data;
     if (!d || typeof d !== 'object') return;
     if (typeof d.slash === 'string') triggerSlash(d.slash);

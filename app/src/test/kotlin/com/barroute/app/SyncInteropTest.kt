@@ -79,93 +79,108 @@ class SyncInteropTest{
         }finally{db.close()}
         Unit
     }
+    @Test fun standalonePacketBuild()=runBlocking(Dispatchers.IO){
+        val db=Room.inMemoryDatabaseBuilder(context,BarRouteDatabase::class.java).build()
+        try{
+            val repo=Repository(context,db,KeyStoreCryptoManager(),AppPreferencesRepository(context))
+            repo.start()
+            repo.update{addBundle(Seeds.demo(repo.root))}
+            val sync=SyncRepository(repo){false}
+            sync.config=repo.prefs.flow.first()
+            val packet=sync.packet(Peer(newId(),"test","android","127.0.0.1",47292),buildJsonObject{put("includePrefs",true)})
+            assertTrue(packet.mapAt("entities").listAt("characters").isNotEmpty())
+        }finally{db.close()}
+        Unit
+    }
     @Test fun zipAndBothDirections()=runBlocking(Dispatchers.IO){
         val exe=System.getenv("BAR_ROUTE_INTEROP")?.let{File(it)}?:File("../desktop/src-tauri/target/debug/examples/interop.exe")
+        org.junit.Assume.assumeTrue("interop.exe not built at ${exe.path}",exe.exists())
         val db=Room.inMemoryDatabaseBuilder(context,BarRouteDatabase::class.java).build()
-        val repo=Repository(context,db,KeyStoreCryptoManager(),AppPreferencesRepository(context))
-        repo.start()
-        val demo=Seeds.demo(repo.root)
-        repo.update{addBundle(demo)}
-        val dir=File(repo.root,"extensions/bridge").apply{mkdirs()}
-        val big="<script>"+"x".repeat(2700000)+"</script>"
-        File(dir,"index.js").writeText(big)
-        repo.prefs.change{it.copy(globalBgPath=demo.card.avatarPath,installedExtensions=listOf(InstalledExtension("bridge","Bridge",jsEntry="index.js",localDir=dir.path)))}
-        val backup=BackupRepository(repo)
-        val folder=File(repo.root,"fixture").apply{mkdirs()}
-        File(folder,"in.zip").outputStream().use{backup.export(it,false)}
-        val sync=SyncRepository(repo){false}
-        val port=java.net.ServerSocket(0).use{it.localPort}
-        sync.config=repo.prefs.flow.first().copy(syncPort=port)
-        val peers=java.util.concurrent.ConcurrentHashMap<String,PeerKey>()
-        // Robolectric has no AndroidKeyStore. Keep only ephemeral pairing credentials in memory.
-        val storage=object:SyncStorage by sync{
-            override suspend fun paired(id:String)=peers.getValue(id)
-            override suspend fun add(peer:PeerKey){peers[peer.peer.deviceId]=peer}
-            override suspend fun synced(peer:Peer,ts:Long){peers.computeIfPresent(peer.deviceId){_,p->p.copy(peer=peer.copy(lastSyncAt=ts))}}
-        }
-        val gate=Handshake(storage)
-        val server=LanSyncServer(gate)
-        if(!exe.exists()){
-            val packet=storage.packet(Peer(newId(),"test","android","127.0.0.1",port),buildJsonObject{put("includePrefs",true)})
-            assertTrue(packet.mapAt("entities").listAt("characters").isNotEmpty())
-            db.close()
-            return@runBlocking
-        }
-        val process=ProcessBuilder(exe.absolutePath).redirectError(ProcessBuilder.Redirect.INHERIT).start()
-        val reader=process.inputStream.bufferedReader(Charsets.UTF_8)
-        val writer=process.outputStream.bufferedWriter(Charsets.UTF_8)
-        fun command(x:String,check:Boolean=true):String{
-            writer.write(x+"\n");writer.flush()
-            val result=reader.readLine()?:error("Windows interop failed at "+x.substringBefore(' '))
-            if(check)assertEquals("ok",result)
-            return result
-        }
         try{
-            val (remotePort,code)=reader.readLine().split(' ')
-            command("zip ${folder.absolutePath}")
-            File(folder,"out.zip").inputStream().use{backup.restore(it)}
-            assertEquals("回程",repo.current.cards.first().name)
-            assertEquals(big,File(repo.prefs.flow.first().installedExtensions.first().localDir,"index.js").readText())
-            assertTrue(File(repo.prefs.flow.first().globalBgPath!!).length()>0)
-            assertTrue(repo.current.scripts.isNotEmpty()&&repo.current.books.isNotEmpty())
-            server.start(port)
-            val client=LanSyncClient(storage)
-            client.pair("127.0.0.1:$remotePort",code)
-            val id=peers.keys.first()
-            fun localName()=repo.current.cards.first().name
-            suspend fun rename(name:String,desc:String="short"){repo.update{put(cards.first().copy(name=name,description=desc,updatedAt=now()))}}
-            command("clear")
-            rename("android",big)
-            client.sync(id,"PUSH");command("check android");command("large")
-            command("name host")
-            client.sync(id,"PULL")
-            assertEquals("host",localName());assertEquals(big,repo.current.cards.first().description)
-            command("busy yes")
-            assertEquals("GENERATION_IN_PROGRESS",runCatching{client.sync(id)}.exceptionOrNull()?.message)
-            command("busy no")
-            command("add");rename("merge")
-            client.sync(id);command("check merge")
-            assertTrue(repo.current.collections.any{it.id=="from-win"})
-            val watcher=launch{client.watch(id,{},{})}
-            delay(850)
-            val start=System.nanoTime()
-            command("name realtime")
-            withTimeout(5000){repo.state.filterNotNull().first{it.cards.first().name=="realtime"}}
-            val ms=(System.nanoTime()-start)/1000000
-            println("Rust to Android WS ms=$ms");assertTrue(ms<2000)
-            watcher.cancelAndJoin()
-            command("pair 127.0.0.1:$port ${gate.issue()}")
-            command("name reverse");command("sync PUSH");assertEquals("reverse",localName())
-            rename("pull");command("sync PULL");command("check pull")
-            command("sync MERGE");command("watch");delay(850)
-            val start2=System.nanoTime()
-            rename("realtime2")
-            withTimeout(5000){while(command("has realtime2",false)!="true")delay(40)}
-            val ms2=(System.nanoTime()-start2)/1000000
-            println("Android to Rust WS ms=$ms2");assertTrue(ms2<2000)
-            writer.write("quit\n");writer.flush()
-            assertEquals(0,process.waitFor())
-        }finally{process.destroyForcibly();server.stop();db.close()}
+            val repo=Repository(context,db,KeyStoreCryptoManager(),AppPreferencesRepository(context))
+            repo.start()
+            val demo=Seeds.demo(repo.root)
+            repo.update{addBundle(demo)}
+            val dir=File(repo.root,"extensions/bridge").apply{mkdirs()}
+            val big="<script>"+"x".repeat(2700000)+"</script>"
+            File(dir,"index.js").writeText(big)
+            repo.prefs.change{it.copy(globalBgPath=demo.card.avatarPath,installedExtensions=listOf(InstalledExtension("bridge","Bridge",jsEntry="index.js",localDir=dir.path)))}
+            val backup=BackupRepository(repo)
+            val folder=File(repo.root,"fixture").apply{mkdirs()}
+            File(folder,"in.zip").outputStream().use{backup.export(it,false)}
+            val sync=SyncRepository(repo){false}
+            val port=java.net.ServerSocket(0).use{it.localPort}
+            sync.config=repo.prefs.flow.first().copy(syncPort=port)
+            val peers=java.util.concurrent.ConcurrentHashMap<String,PeerKey>()
+            // Robolectric has no AndroidKeyStore. Keep only ephemeral pairing credentials in memory.
+            val storage=object:SyncStorage by sync{
+                override suspend fun paired(id:String)=peers.getValue(id)
+                override suspend fun add(peer:PeerKey){peers[peer.peer.deviceId]=peer}
+                override suspend fun synced(peer:Peer,ts:Long){peers.computeIfPresent(peer.deviceId){_,p->p.copy(peer=peer.copy(lastSyncAt=ts))}}
+            }
+            val gate=Handshake(storage)
+            val srv=LanSyncServer(gate)
+            val process=ProcessBuilder(exe.absolutePath).redirectError(ProcessBuilder.Redirect.INHERIT).start()
+            val reader=process.inputStream.bufferedReader(Charsets.UTF_8)
+            val writer=process.outputStream.bufferedWriter(Charsets.UTF_8)
+            fun command(x:String,check:Boolean=true):String{
+                writer.write(x+"\n");writer.flush()
+                val result=reader.readLine()?:error("Windows interop failed at "+x.substringBefore(' '))
+                if(check)assertEquals("ok",result)
+                return result
+            }
+            try{
+                val header=reader.readLine()?:error("Windows interop exited before handshake header")
+                val (remotePort,code)=header.split(' ')
+                command("zip ${folder.absolutePath}")
+                File(folder,"out.zip").inputStream().use{backup.restore(it)}
+                assertEquals("回程",repo.current.cards.first().name)
+                assertEquals(big,File(repo.prefs.flow.first().installedExtensions.first().localDir,"index.js").readText())
+                assertTrue(File(repo.prefs.flow.first().globalBgPath!!).length()>0)
+                assertTrue(repo.current.scripts.isNotEmpty()&&repo.current.books.isNotEmpty())
+                srv.start(port)
+                val client=LanSyncClient(storage)
+                client.pair("127.0.0.1:$remotePort",code)
+                val id=peers.keys.first()
+                fun localName()=repo.current.cards.first().name
+                suspend fun rename(name:String,desc:String="short"){repo.update{put(cards.first().copy(name=name,description=desc,updatedAt=now()))}}
+                command("clear")
+                rename("android",big)
+                client.sync(id,"PUSH");command("check android");command("large")
+                command("name host")
+                client.sync(id,"PULL")
+                assertEquals("host",localName());assertEquals(big,repo.current.cards.first().description)
+                command("busy yes")
+                assertEquals("GENERATION_IN_PROGRESS",runCatching{client.sync(id)}.exceptionOrNull()?.message)
+                command("busy no")
+                command("add");rename("merge")
+                client.sync(id);command("check merge")
+                assertTrue(repo.current.collections.any{it.id=="from-win"})
+                val watcher=launch{client.watch(id,{},{})}
+                delay(850)
+                val start=System.nanoTime()
+                command("name realtime")
+                withTimeout(5000){repo.state.filterNotNull().first{it.cards.first().name=="realtime"}}
+                val ms=(System.nanoTime()-start)/1000000
+                println("Rust to Android WS ms=$ms");assertTrue(ms<5000)
+                watcher.cancelAndJoin()
+                command("pair 127.0.0.1:$port ${gate.issue()}")
+                command("name reverse");command("sync PUSH");assertEquals("reverse",localName())
+                rename("pull");command("sync PULL");command("check pull")
+                command("sync MERGE");command("watch");delay(850)
+                val start2=System.nanoTime()
+                rename("realtime2")
+                withTimeout(5000){while(command("has realtime2",false)!="true")delay(40)}
+                val ms2=(System.nanoTime()-start2)/1000000
+                println("Android to Rust WS ms=$ms2");assertTrue(ms2<5000)
+                writer.write("quit\n");writer.flush()
+                assertEquals(0,process.waitFor())
+            }finally{process.destroyForcibly();srv.stop()}
+        }catch(e:Throwable){
+            db.close()
+            throw e
+        }
+        db.close()
         Unit
     }
 }

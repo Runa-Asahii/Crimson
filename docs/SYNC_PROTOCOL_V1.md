@@ -1,9 +1,8 @@
-# Bar Route Sync v1
-
+# Crimson (Bar Route) Sync Protocol v1
 
 > **设计目标**：Android 与 Windows 在同一私有 Wi-Fi 下，**无中心服务器、零云端中转、零明文密钥暴露**，同时支持**手动三模式同步**与**配对后可开关的实时自动增量同步**。
 
-### 6.1 网络发现（UDP LAN Beacon）
+## 1. 网络发现（UDP LAN Beacon）
 
 - **端口**：`UDP 47291`（监听 `0.0.0.0:47291`，开启 `SO_REUSEADDR` / `SO_BROADCAST`）。
 - **广播策略**：当本机开启「允许同 Wi-Fi 设备发现与同步」或正在打开同步页时，每 `3s` 向本机活跃私有子网广播地址及 `255.255.255.255:47291` 发送一条 JSON 信标（严格 ≤ 512 字节）：
@@ -21,7 +20,7 @@
   ```
 - **兜底机制**：支持手动输入对端 `IP:Port`（应对路由器开启 AP 隔离或 Windows 防火墙拦截 UDP 广播的场景）；Windows 端首次开启同步服务时，提示用户允许 Windows Defender 防火墙放行私有网络端口 `47291/UDP` 与 `47292/TCP`。
 
-### 6.2 配对与端到端加密（P-256 ECDH + 6 位 PIN + AES-256-GCM）
+## 2. 配对与端到端加密（P-256 ECDH + 6 位 PIN + AES-256-GCM）
 
 > [!WARNING]
 > **严格局域网安全边界**：服务端与客户端在建立任何连接前，必须校验对端 IP 属于私有局域网或回环地址（RFC1918 `10/8`, `172.16/12`, `192.168/16`、RFC6598 `100.64/10`、`127/8`、`::1`、`fc00::/7`、`fe80::/10`），**直接拒绝任何公网来源 IP**。
@@ -33,7 +32,7 @@
    - **Step 3**：Host 生成临时 P-256 密钥对 `(sPriv, sPub)` 与 16B 随机 `salt`，返回 `{ "challengeId", "serverPubKeyB64", "saltB64" }`。
    - **Step 4**：双方计算共享密钥 `shared = ECDH(priv, peerPub)`，派生配对验证密钥 `pairKey = HKDF-SHA256(ikm = shared, salt = salt, info = "barroute-pair-v1:" + pin)`，并用 `HMAC-SHA256(pairKey, "confirm:" + clientDeviceId + ":" + challengeId)` 互证 PIN。
    - **Step 5**：Client 发送 `POST /sync/v1/pair/confirm`（携带 `challengeId` + `clientProofB64`），Host 校验通过后派生长期 32 字节设备密钥 `pairSecret = HKDF-SHA256(ikm = pairKey, salt = salt, info = "barroute-secret-v1")`，返回 `serverProofB64` 与 Host 元信息。双方分别将 `pairSecret` 使用 **Android KeyStore** / **Windows DPAPI** 加密存入 `paired_devices` 表。
-   - **安全性保证**：PIN 从未明文在 Wi-Fi 上传输，即使同一 Wi-Fi 下存在抓包者也无法窃取 PIN 或 `pairSecret`。
+   - **安全性保证与已知限制**：PIN 从未明文在 Wi-Fi 上传输，被动抓包者无法窃取 PIN 或 `pairSecret`。但 v1 配对基于未认证临时 ECDH + 6 位 PIN 派生证明，若同一局域网存在**主动中间人（MITM）**拦截 `pair/init`，可在单次配对内离线穷举 6 位 PIN；请在可信家庭/私有 Wi-Fi 下配对（后续同步协议 v2 计划升级为 SPAKE2/CPace 或高熵扫码密钥）。
 
 2. **已配对请求鉴权与载荷加密**：
    - **请求头鉴权**（所有非 `/hello`、`/pair/*` 接口必需）：
@@ -44,7 +43,7 @@
    - **传输加密信封（AES-256-GCM）**：
      - 所有 `/sync/v1/pull` 响应、`/sync/v1/push` 请求体及 `/sync/v1/file` 二进制流均使用 `pairSecret` 派生单次密钥（随机 12B IV + AES-256-GCM，AAD 绑定 `deviceId + path + timestamp`）封装为 `{ "iv": "<b64>", "ct": "<b64>" }`（文件流采用前置 12B IV + GCM 密文流），**确保聊天正文、角色卡、以及用户可选同步的 API 密钥在 Wi-Fi 上全程密文传输**！
 
-### 6.3 同步 HTTP + WebSocket API 契约（默认端口 `TCP 47292`）
+## 3. 同步 HTTP + WebSocket API 契约（默认端口 `TCP 47292`）
 
 | 端点 | 方法 | 作用 |
 | :--- | :--- | :--- |
@@ -57,7 +56,7 @@
 | `/sync/v1/file?path=<relPath>` | `GET` / `PUT` | 缺失二进制文件（`media/`、`assets/`、`extensions/`）加密流式收发，单文件上限 64MB，校验 `X-Plain-SHA256` |
 | `/sync/v1/events` | `WS` | 鉴权 WebSocket 长连接：实时广播增量变更通知，驱动同 Wi-Fi 自动实时增量同步 |
 
-### 6.4 冲突合并算法与边界规则（双端完全对称实现）
+## 4. 冲突合并算法与边界规则（双端完全对称实现）
 
 1. **通用记录 LWW + Tombstone 规则**：
    - 对于任意 `(table, id)`：
@@ -71,7 +70,7 @@
 3. **API 密钥与偏好合并安全规则**：
    - 当 `syncIncludeKeys == false`（默认）：合并 `ConnectionProfile` / `ImageProviderProfile` / `TtsConfig` 时，**保留接收端本地已有的 `encryptedApiKey` 与 `extraHeaders`**，仅更新 URL、模型名、采样/超时配置，绝不把本地已配好的 Key 覆盖成 `null`！
    - 当 `syncIncludeKeys == true`：发送端临时解密为明文 `keys` map 放入 AES-256-GCM 加密信封，接收端收到后立即用本机 KeyStore / DPAPI 重新加密落库。
-   - 当 `syncIncludePrefs == true`：同步排版、主题、8 大扩展配置、`extensionSettingsJson` 与 `installedExtensions`（含扩展目录文件拉取），保留本机独有的 `syncDeviceId`、`syncDeviceName`、`syncServerEnabled`、`syncPort`、`ready`、`notificationAsked` 不被对方覆盖！
+   - 当 `syncIncludePrefs == true`：同步排版、主题、8 大扩展配置、`extensionSettingsJson` 与 `installedExtensions`（含扩展目录文件拉取），保留本机独有的 11 项偏好字段（`syncDeviceId`、`syncDeviceName`、`syncServerEnabled`、`syncPort`、`ready`、`notificationAsked`、`ctrlEnter`、`autoCheckAppUpdates`、`ignoredUpdateVersion`、`lastUpdateCheckAt`、`lastNotifiedUpdateVersion`）不被对方覆盖！
 4. **实时自动增量同步工作流（WebSocket）**：
    - 已配对设备开启「实时自动增量同步」后，发起端（或双方中 `deviceId` 字典序较小的一方优先主动发起连接，避免双边重复建连）维持到对端 `/sync/v1/events` 的 WebSocket 长连接（20s Ping/Pong，断线指数退避 2s → 4s → 8s → 30s 重连）。
    - 本地任何仓库或偏好变更（且非来自 `SYNC_REMOTE` 写入）在 **500ms 防抖** 后发送 `{ "type": "delta", "originDeviceId", "tables": [...], "maxUpdatedAt": ... }`；**流式生成期间禁止发送中途 token，仅在一条回复生成结束落库后发送一次**。

@@ -150,13 +150,17 @@ fun Ui.Gallery() {
                         withContext(Dispatchers.IO) {
                             uris
                                 .map { uri ->
-                                    runCatching {
-                                            repo.context.contentResolver
-                                                .openInputStream(uri)
-                                                ?.use { repo.importCard(it.readBytesBounded()) }
-                                                ?: error("无法读取所选文件")
-                                        }
-                                        .isSuccess
+                                    try {
+                                        repo.context.contentResolver
+                                            .openInputStream(uri)
+                                            ?.use { repo.importCard(it.readBytesBounded()) }
+                                            ?: error("无法读取所选文件")
+                                        true
+                                    } catch (e: kotlinx.coroutines.CancellationException) {
+                                        throw e
+                                    } catch (_: Exception) {
+                                        false
+                                    }
                                 }
                                 .count { it }
                         }

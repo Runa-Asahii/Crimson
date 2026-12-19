@@ -73,7 +73,7 @@ object ImageGeneratorEngine {
     private val redactSecretRe = Regex("""(?i)(bearer\s+|sk-|ant-|AIza)[a-zA-Z0-9._-]{6,}""")
     private val multiSpaceRe = Regex("""\s+""")
     private val newlineRe = Regex("""[\r\n]+""")
-    private val comfyPlaceholderRe = Regex("""\{\{(prompt|negative|width|height|seed)\}\}""")
+    private val comfyPlaceholderRe = Regex("""\{\{(prompt|negative|width|height|seed|checkpoint)\}\}""")
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
     private val knownImageDomains =
         listOf(
@@ -230,7 +230,7 @@ object ImageGeneratorEngine {
             val request =
                 Request.Builder()
                     .url(url)
-                    .header("User-Agent", "Mozilla/5.0 (Linux; Android 15) BarRoute/1.3")
+                    .header("User-Agent", "Mozilla/5.0 (Linux; Android 15) Crimson/1.3")
                     .header("Accept", "image/*")
                     .build()
             val result =
@@ -300,7 +300,12 @@ object ImageGeneratorEngine {
                 .tag(ConnectionProfile::class.java, tagProfile(endpoint, allowHttp))
                 .post(body.toString().toRequestBody(jsonMedia))
         val trimmedKey = apiKey?.trim().orEmpty()
-        if (trimmedKey.isNotEmpty()) builder.header("Authorization", "Bearer $trimmedKey")
+        if (trimmedKey.isNotEmpty()) {
+            if (!trimmedKey.all { it.code in 0x21..0x7E }) {
+                throw ProviderException(AppError.InvalidFormat("生图 API Key 包含非法字符"))
+            }
+            builder.header("Authorization", "Bearer $trimmedKey")
+        }
         return authClient.newCall(builder.build()).execute().use { r ->
             if (!r.isSuccessful)
                 throw ProviderException(
@@ -395,7 +400,12 @@ object ImageGeneratorEngine {
                 .tag(ConnectionProfile::class.java, chat)
                 .post(body.toString().toRequestBody(jsonMedia))
         val trimmedKey = apiKey?.trim().orEmpty()
-        if (trimmedKey.isNotEmpty()) builder.header("x-goog-api-key", trimmedKey)
+        if (trimmedKey.isNotEmpty()) {
+            if (!trimmedKey.all { it.code in 0x21..0x7E }) {
+                throw ProviderException(AppError.InvalidFormat("Gemini API Key 包含非法字符"))
+            }
+            builder.header("x-goog-api-key", trimmedKey)
+        }
         return authClient.newCall(builder.build()).execute().use { r ->
             if (!r.isSuccessful)
                 throw ProviderException(
@@ -452,7 +462,12 @@ object ImageGeneratorEngine {
                 )
                 .post(body.toString().toRequestBody(jsonMedia))
         val trimmedKey = apiKey?.trim().orEmpty()
-        if (trimmedKey.isNotEmpty()) builder.header("Authorization", "Bearer $trimmedKey")
+        if (trimmedKey.isNotEmpty()) {
+            if (!trimmedKey.all { it.code in 0x21..0x7E }) {
+                throw ProviderException(AppError.InvalidFormat("生图 API Key 包含非法字符"))
+            }
+            builder.header("Authorization", "Bearer $trimmedKey")
+        }
         return authClient.newCall(builder.build()).execute().use { r ->
             if (!r.isSuccessful)
                 throw ProviderException(
@@ -485,6 +500,7 @@ object ImageGeneratorEngine {
             profile.comfyWorkflowJson.trim().ifBlank { defaultComfyWorkflow(profile.modelId) }
         val escPrompt = jsonEscapeInner(req.prompt)
         val escNeg = jsonEscapeInner(req.negativePrompt.ifBlank { profile.negativePrompt })
+        val escCkpt = jsonEscapeInner(profile.modelId.trim().ifEmpty { "v1-5-pruned-emaonly.safetensors" })
         val rendered =
             comfyPlaceholderRe.replace(workflowTemplate) { m ->
                 when (m.groupValues[1]) {
@@ -493,12 +509,16 @@ object ImageGeneratorEngine {
                     "width" -> req.width.toString()
                     "height" -> req.height.toString()
                     "seed" -> seed.toString()
+                    "checkpoint" -> escCkpt
                     else -> m.value
                 }
             }
         val payload = buildJsonObject { put("prompt", rendered.obj()) }
         val tag = tagProfile(base, profile.allowInsecurePublicHttp)
         val trimmedKey = apiKey?.trim().orEmpty()
+        if (trimmedKey.isNotEmpty() && !trimmedKey.all { it.code in 0x21..0x7E }) {
+            throw ProviderException(AppError.InvalidFormat("ComfyUI API Key 包含非法字符"))
+        }
         fun Request.Builder.withAuth(): Request.Builder = apply {
             if (trimmedKey.isNotEmpty()) header("Authorization", "Bearer $trimmedKey")
         }
@@ -591,7 +611,7 @@ object ImageGeneratorEngine {
           "6": {"class_type": "CLIPTextEncode", "inputs": {"text": "{{prompt}}", "clip": ["4", 1]}},
           "7": {"class_type": "CLIPTextEncode", "inputs": {"text": "{{negative}}", "clip": ["4", 1]}},
           "8": {"class_type": "VAEDecode", "inputs": {"samples": ["3", 0], "vae": ["4", 2]}},
-          "9": {"class_type": "SaveImage", "inputs": {"filename_prefix": "BarRoute", "images": ["8", 0]}}
+          "9": {"class_type": "SaveImage", "inputs": {"filename_prefix": "Crimson", "images": ["8", 0]}}
         }
         """.trimIndent()
     }

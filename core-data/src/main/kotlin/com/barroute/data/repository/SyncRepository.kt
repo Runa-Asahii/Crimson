@@ -30,14 +30,19 @@ private fun mapPaths(v:JsonElement,k:String="",map:(String,String)->String?):Jso
 class SyncRepository(val repo:Repository,val busy:()->Boolean):SyncStorage{
     val dao=repo.db.syncDao()
     val peers=dao.observe().map{it.map{p->p.peer()}}
+    private val appVersion:String by lazy{
+        runCatching{
+            repo.context.packageManager.getPackageInfo(repo.context.packageName,0).versionName.orEmpty()
+        }.getOrDefault("").ifBlank{"1.0.0"}
+    }
     @Volatile var config=PreferencesState.freshDefault()
     override fun hello()=buildJsonObject{
         put("deviceId",config.syncDeviceId);put("deviceName",config.syncDeviceName.take(48));put("httpPort",config.syncPort)
-        put("platform","android");put("appVersion","1.3.2");put("proto",PROTO)
+        put("platform","android");put("appVersion",appVersion);put("proto",PROTO)
     }
     override fun generating()=busy()
     override suspend fun paired(id:String)=withContext(Dispatchers.IO){
-        val p=dao.peers().first{it.deviceId==id}
+        val p=dao.peers().firstOrNull{it.deviceId==id}?:error("设备未配对")
         PeerKey(p.peer(),C.bytes(requireNotNull(repo.crypto.decrypt(p.encryptedSecret))))
     }
     override suspend fun add(peer:PeerKey){
@@ -107,7 +112,7 @@ class SyncRepository(val repo:Repository,val busy:()->Boolean):SyncStorage{
             put("prefsMeta",elem(m["preferences"]?.get("prefs").takeIf{peer.syncIncludePrefs}))
             put("files",buildJsonArray{for((rel,f) in all){
                 require(f.length()<=FILE_LIMIT)
-                add(buildJsonObject{put("relPath",rel);put("size",f.length());put("sha256",C.sha(f.readBytes()))})
+                add(buildJsonObject{put("relPath",rel);put("size",f.length());put("sha256",C.sha(f))})
             }})
             put("includeKeys",peer.syncIncludeKeys);put("includePrefs",peer.syncIncludePrefs);put("auto",peer.autoSyncEnabled);put("isGenerating",busy())
         }

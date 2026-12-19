@@ -501,7 +501,7 @@ private val coverPalettes =
 @Composable
 fun Portrait(card: CharacterCard, mod: Modifier) {
     val style = coverPalettes[card.coverStyle.coerceIn(coverPalettes.indices)]
-    val avatarFile = card.avatarPath?.let(::File)?.takeIf { it.isFile }
+    val avatarFile = remember(card.avatarPath) { card.avatarPath?.let(::File)?.takeIf { it.isFile } }
     Box(
         mod.clip(shape).background(Brush.linearGradient(style)),
         contentAlignment = Alignment.Center,
@@ -528,19 +528,23 @@ fun Portrait(card: CharacterCard, mod: Modifier) {
                 verticalArrangement = Arrangement.spacedBy(4.dp),
                 modifier = Modifier.padding(10.dp),
             ) {
+                val coverGlyph =
+                    card.name.trim().let {
+                        if (it.isEmpty()) "R" else String(Character.toChars(it.codePointAt(0)))
+                    }
                 Text(
-                    card.name.take(1).ifBlank { "R" },
+                    coverGlyph,
                     fontSize = 36.sp,
                     fontFamily = FontFamily.Serif,
                     fontWeight = FontWeight.Bold,
-                    color = ink.dialogue,
+                    color = Color(0xFFF3E6D3),
                 )
                 if (card.tags.isNotEmpty())
                     Text(
                         card.tags.first(),
                         fontSize = 10.sp,
                         letterSpacing = 1.5.sp,
-                        color = ink.muted,
+                        color = Color(0xFFC9C4D0),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -588,7 +592,8 @@ fun String.tags() = split(',', '，', '\n').map { it.trim() }.filter { it.isNotB
 
 fun <T> List<T>.toggle(v: T) = if (v in this) this - v else this + v
 
-fun <T> List<T>.replace(index: Int, value: T) = toMutableList().apply { set(index, value) }.toList()
+fun <T> List<T>.replace(index: Int, value: T) =
+    if (index !in indices) this else toMutableList().apply { set(index, value) }.toList()
 
 @Composable
 fun <T> Pick(
