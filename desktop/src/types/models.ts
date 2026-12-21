@@ -378,6 +378,10 @@ globalBgPath:string|null
 defaultBgPreset:number
 autoOptionsEnabled:boolean
 autoOptionsCount:number
+autoOptionsStyle:string
+autoOptionsCustomPrompt:string
+autoOptionsMaxChars:number
+autoOptionsDirectiveIds:string[]
 allowFrontendExternalCdn:boolean
 fontPath:string|null
 notificationAsked:boolean

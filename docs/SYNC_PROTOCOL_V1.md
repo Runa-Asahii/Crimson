@@ -13,7 +13,7 @@
     "deviceName": "My-Windows-PC",
     "platform": "windows",
     "httpPort": 47292,
-    "appVersion": "1.3.2",
+    "appVersion": "1.3.3",
     "pairable": true,
     "timestamp": 1797600000000
   }

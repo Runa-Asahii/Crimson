@@ -5,23 +5,40 @@ import com.barroute.engine.model.RegexScript
 
 object RegexEngine {
     private const val JS_REGEX_FLAGS = "gimsuydv"
-    private val options = Regex("""(?is)<options>(.*?)</options>""")
+    private val options = Regex("""(?is)<options\b[^>]*>(.*?)</options\s*>""")
+    private val unclosedOptions = Regex("""(?is)<options\b[^>]*>(.*)$""")
+    private val strayOptionsTag = Regex("""(?is)</?options\b[^>]*>""")
+    private val orphanStatusCloseRe = Regex("""(?i)\[/STATUS\]|</STATUS\s*>""")
     private val drawTag = Regex("""(?is)<draw>(.*?)</draw>""")
     private val optionSplitRe = Regex("""[|\r\n]+""")
     private val listPrefix = Regex("""^(?:[-*•·]|\d+[.、)）])\s*""")
     private val quantifierRe = Regex("""^\d+(?:,\d*)?\}""")
 
+    /** 剥离孤立残留的 [/STATUS] / </STATUS> 结束标签（仅当正文不存在对应开标签时触发，避免干扰正规正则卡片）。 */
+    fun stripOrphanStatusTags(text: String): String {
+        val lower = text.lowercase()
+        val hasClose = "[/status]" in lower || "</status" in lower
+        if (!hasClose) return text
+        val hasOpen = "[status]" in lower || "<status" in lower
+        return if (!hasOpen) orphanStatusCloseRe.replace(text, "").trimEnd() else text
+    }
+
     fun splitOptions(text: String): Pair<String, List<String>> {
-        val cleaned = options.replace(text, "").trimEnd()
-        val items =
-            options
-                .findAll(text)
-                .flatMap { m -> optionSplitRe.split(m.groupValues[1].trim()).asSequence() }
+        val rawItems = mutableListOf<String>()
+        fun collect(block: String) {
+            optionSplitRe.split(block.trim())
                 .map { it.trim().replace(listPrefix, "").trim() }
                 .filter { it.isNotEmpty() }
-                .distinct()
-                .toList()
-        return cleaned to items
+                .forEach { rawItems += it }
+        }
+        options.findAll(text).forEach { collect(it.groupValues[1]) }
+        var cleaned = options.replace(text, "")
+        unclosedOptions.find(cleaned)?.let { m ->
+            collect(m.groupValues[1])
+            cleaned = cleaned.substring(0, m.range.first)
+        }
+        cleaned = strayOptionsTag.replace(cleaned, "").trimEnd()
+        return cleaned to rawItems.distinct()
     }
 
     fun splitDrawTags(text: String): Pair<String, List<String>> =

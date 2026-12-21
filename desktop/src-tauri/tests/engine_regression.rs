@@ -186,3 +186,41 @@ use serde_json::{json,Value as V};use anyhow::Result;
  assert_eq!(prob_exp["entries"][0]["useProbability"],true);
  Ok(())
 }
+#[test]fn custom_options_style_and_stacked_secondary_preset(){
+ let primary=json!({
+  "id":"p1","name":"主预设","isDefault":true,
+  "blocks":[
+   {"identifier":"main","name":"M","role":"SYSTEM","content":"PRIMARY_MAIN","enabled":true,"marker":"MAIN"},
+   {"identifier":"hist","name":"H","role":"SYSTEM","content":"","enabled":true,"marker":"CHAT_HISTORY"},
+   {"identifier":"post","name":"P","role":"SYSTEM","content":"DUP_TEXT","enabled":true,"marker":"POST_HISTORY"}
+  ],
+  "generationSettings":models::GenerationSettings::default()
+ });
+ let secondary=json!({
+  "id":"p2","name":"文风叠加","isDefault":false,
+  "blocks":[
+   {"identifier":"m2","name":"主规则","role":"SYSTEM","content":"OVERLAY_STYLE_RULE","enabled":true,"marker":"MAIN"},
+   {"identifier":"dup","name":"重复","role":"SYSTEM","content":"DUP_TEXT","enabled":true,"marker":"NONE"},
+   {"identifier":"slot","name":"槽位","role":"SYSTEM","content":"SHOULD_NOT_SHOW","enabled":true,"marker":"CHAR_DESCRIPTION"},
+   {"identifier":"dep","name":"深度","role":"SYSTEM","content":"OVERLAY_DEPTH_RULE","enabled":true,"marker":"NONE","injectionPosition":"IN_CHAT_DEPTH","injectionDepth":0}
+  ],
+  "generationSettings":models::GenerationSettings::default()
+ });
+ let d=json!({
+  "cards":[{"id":"c","name":"A"}],
+  "presets":[primary,secondary],
+  "replies":[{"id":"r1","label":"简洁口语","promptText":"选项统一用口语短句"}],
+  "variables":[{"chatId":"h","key":prompt_pipeline::EXTRA_PRESET_KEY,"value":"p2"}],
+  "prefs":{"autoOptionsEnabled":true,"autoOptionsCount":4,"autoOptionsStyle":"custom","autoOptionsCustomPrompt":"偏悬疑试探","autoOptionsMaxChars":28,"autoOptionsDirectiveIds":["builtin_anti_impersonate","qr:r1"]},
+  "nodes":[{"id":"n","chatId":"h","role":"USER","content":"hi"}]
+ });
+ let c=json!({"id":"h","characterId":"c","activeLeafNodeId":"n"});
+ let a=prompt_pipeline::assemble(&d,&c,&V::Null);
+ let msgs=list(&a["messages"]);
+ let text=msgs.iter().map(|m|s(&m["content"])).collect::<Vec<_>>().join("\n");
+ assert!(text.contains("PRIMARY_MAIN")&&text.contains("OVERLAY_STYLE_RULE")&&text.contains("OVERLAY_DEPTH_RULE"));
+ assert!(!text.contains("SHOULD_NOT_SHOW"));
+ assert_eq!(text.matches("DUP_TEXT").count(),1);
+ assert!(text.contains("每项不超过 28 字")&&text.contains("偏悬疑试探")&&text.contains("严禁扮演我的角色")&&text.contains("选项统一用口语短句")&&text.contains("<options>选项1|选项2|选项3|选项4</options>"));
+ assert!(list(&a["inspection"]["blocks"]).iter().any(|b|s(&b["source"]).starts_with("叠加预设 · 文风叠加")));
+}

@@ -154,8 +154,16 @@ fun summary(e: AppError): String =
     }
 
 @Composable
-fun Ui.Doctor(error: AppError, p: ConnectionProfile, fix: (ConnectionProfile) -> Unit) {
+fun Ui.Doctor(
+    error: AppError,
+    p: ConnectionProfile,
+    onRaiseTokens: (() -> Unit)? = null,
+    onDisableThinking: (() -> Unit)? = null,
+    nextTokenTarget: Int = 4096,
+    fix: (ConnectionProfile) -> Unit,
+) {
     val s = summary(error)
+    val thinkingOnly = error.userMessage.contains("思考过程")
     val d =
         ConnectionDoctor.diagnose(
             s,
@@ -167,20 +175,32 @@ fun Ui.Doctor(error: AppError, p: ConnectionProfile, fix: (ConnectionProfile) ->
         Label("连线医生")
         Text(error.userMessage, color = ink.accent)
         error.rawDetail?.takeIf { it.isNotBlank() }?.let { Caption("服务端返回：$it") }
-        Caption(d.reason)
-        if (d.command.isNotEmpty())
-            Chip("复制 " + d.command) { clip.setText(AnnotatedString(d.command)) }
-        if (
-            p.providerType == ProviderType.OPENAI_COMPAT &&
-                d.fix == "v1" &&
-                !p.baseUrl.trimEnd('/').endsWith("/v1")
-        )
-            Chip("补全 /v1 并重试") { fix(p.copy(baseUrl = p.baseUrl.trimEnd('/') + "/v1")) }
-        if (error is AppError.UnsupportedParameter)
-            error.badParam?.let { k ->
-                Chip("停用 $k 并重试") { fix(p.copy(disabledParameters = p.disabledParameters + k)) }
+        if (thinkingOnly) {
+            Caption("当前模型的思考过程占满了回复长度（max_tokens）。可一键调大回复长度或关闭思考后重试：")
+            FlowPills {
+                onRaiseTokens?.let { raise ->
+                    Chip("调大回复长度至 $nextTokenTarget 并重试", true) { raise() }
+                }
+                onDisableThinking?.let { off ->
+                    Chip("关闭思考并重试") { off() }
+                }
             }
-        Chip("交给 AI 分析脱敏错误") { go(CopilotHub("连线医生", s)) }
+        } else {
+            Caption(d.reason)
+            if (d.command.isNotEmpty())
+                Chip("复制 " + d.command) { clip.setText(AnnotatedString(d.command)) }
+            if (
+                p.providerType == ProviderType.OPENAI_COMPAT &&
+                    d.fix == "v1" &&
+                    !p.baseUrl.trimEnd('/').endsWith("/v1")
+            )
+                Chip("补全 /v1 并重试") { fix(p.copy(baseUrl = p.baseUrl.trimEnd('/') + "/v1")) }
+            if (error is AppError.UnsupportedParameter)
+                error.badParam?.let { k ->
+                    Chip("停用 $k 并重试") { fix(p.copy(disabledParameters = p.disabledParameters + k)) }
+                }
+            Chip("交给 AI 分析脱敏错误") { go(CopilotHub("连线医生", s)) }
+        }
     }
 }
 

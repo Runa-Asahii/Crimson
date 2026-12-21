@@ -184,7 +184,7 @@ object DisplayMacroExpander {
     private val commentRe = Regex("""(?s)\{\{//.*?\}\}""")
     private val trimRe = Regex("""\s*\{\{trim\}\}\s*""", RegexOption.IGNORE_CASE)
     private val varMacroRe = Regex("""(?is)\{\{(?:setvar|setglobalvar|addvar|incvar|decvar|getvar|getglobalvar)::[^\{\}]*\}\}""")
-    private val optionsRe = Regex("""(?is)<options>.*?</options>""")
+    private val optionsRe = Regex("""(?is)<options\b[^>]*>.*?</options\s*>|<options\b[^>]*>.*$|</?options\b[^>]*>""")
     private val drawRe = Regex("""(?is)<draw>.*?</draw>""")
     private val styleRe = Regex("""(?is)<style[^>]*>.*?</style>""")
     private val scriptRe = Regex("""(?is)<script[^>]*>.*?</script>""")

@@ -1,5 +1,54 @@
 
 use super::{*,macro_engine::Macros,token_estimator::estimate};
+pub const EXTRA_PRESET_KEY:&str="__br_extra_preset__";
+pub fn options_directive(style:&str,custom:&str)->String{
+ let c=custom.trim();
+ if style=="custom"&&!c.is_empty(){return c.to_owned();}
+ match style{
+  "tension"=>"选项应侧重角色之间的情感张力、微妙试探、暧昧拉扯与眼神动作呼应，注重心理与氛围层次，避免直白或突兀。",
+  "bold"=>"选项应更果断主动，鼓励打破僵局、直面冲突、冒险尝试或制造剧情转折，少给保守退让的选择。",
+  "subtle"=>"选项应偏向克制细腻的观察、试探套话、言外之意与心理博弈，注重细节和迂回策略。",
+  "light"=>"选项应轻松自然，可带有适度幽默吐槽、调侃打趣或温馨日常感，避免沉重说教。",
+  _=>"选项应贴合当前剧情并拉开差异，分别覆盖推进事件、情绪互动、细节观察或不同态度。",
+ }.to_owned()
+}
+fn resolve_options_directives(d:&V,prefs:&V)->String{
+ static BUILTINS:std::sync::LazyLock<Vec<V>>=std::sync::LazyLock::new(||{
+  serde_json::from_str(include_str!("../../../src/data/builtinDirectives.json")).unwrap_or_default()
+ });
+ let ids:HashSet<String>=list(&prefs["autoOptionsDirectiveIds"]).iter().filter_map(|x|x.as_str().map(|t|t.trim().to_owned())).filter(|t|!t.is_empty()).collect();
+ if ids.is_empty(){return String::new();}
+ let mut lines:Vec<String>=vec![];
+ for item in BUILTINS.iter(){
+  if ids.contains(s(&item["id"])){
+   let content=s(&item["content"]).trim();
+   if !content.is_empty(){lines.push(format!("- {content}"));}
+  }
+ }
+ for q in list(&d["replies"]){
+  let qid=format!("qr:{}",s(&q["id"]));
+  if ids.contains(&qid){
+   let content=s(&q["promptText"]).trim();
+   if !content.is_empty(){lines.push(format!("- {content}"));}
+  }
+ }
+ if lines.is_empty(){String::new()}else{format!(" 同时在生成选项时遵循以下指令约束：\n{}\n",lines.join("\n"))}
+}
+pub fn options_instruction(d:&V,prefs:&V)->String{
+ let n=num(&prefs["autoOptionsCount"],3).clamp(2,5);
+ let limit=num(&prefs["autoOptionsMaxChars"],14).clamp(8,60);
+ let example=(1..=n).map(|i|format!("选项{i}")).collect::<Vec<_>>().join("|");
+ let guide=options_directive(s(&prefs["autoOptionsStyle"]),s(&prefs["autoOptionsCustomPrompt"]));
+ let extra=resolve_options_directives(d,prefs);
+ format!("在回复的最后另起一行附上 {n} 个自然的下一步行动选项（每项不超过 {limit} 字）。{guide}{extra} 严格使用格式：<options>{example}</options>。")
+}
+pub fn hints_instruction(d:&V,prefs:&V,hist:&str)->String{
+ let n=num(&prefs["autoOptionsCount"],3).clamp(2,5);
+ let limit=num(&prefs["autoOptionsMaxChars"],14).clamp(8,60);
+ let guide=options_directive(s(&prefs["autoOptionsStyle"]),s(&prefs["autoOptionsCustomPrompt"]));
+ let extra=resolve_options_directives(d,prefs);
+ format!("根据以下最近剧情，提供 {n} 个自然的下一步行动选项（每项不超过 {limit} 字）。{guide}{extra} 只用竖线分隔输出，不要解释：\n{hist}")
+}
 pub fn macros(d:&V,c:&V)->Macros{
  let card=find(d,"cards",&c["characterId"]);
  let pid=if !c["activePersonaId"].is_null(){&c["activePersonaId"]}else{&card["defaultPersonaId"]};
@@ -77,6 +126,7 @@ pub fn assemble(d:&V,c:&V,ext:&V)->V{
  if freq>0&&turn%freq==0{depth.push((ad,piece("作者注释",s(&c["authorNoteRole"]),s(&c["authorNote"]))))}
  depth.extend(lore.remove("AFTER_AN").unwrap_or_default().into_iter().map(|p|(ad,p)));
  let mut start=None;
+ let mut emitted:HashSet<String>=HashSet::new();
  for block in list(&preset["blocks"]).iter().filter(|v|v["enabled"]!=false){
  let marker=s(&block["marker"]);let fallback=s(&block["content"]);let mut orig:Option<&str>=None;let text=match marker{
  "CHAT_HISTORY"=>{start=Some(pieces.len());continue},
@@ -84,9 +134,25 @@ pub fn assemble(d:&V,c:&V,ext:&V)->V{
  "CHAR_DESCRIPTION"=>s(&card["description"]),"CHAR_PERSONALITY"=>s(&card["personality"]),"SCENARIO"=>s(&card["scenario"]),"PERSONA"=>s(&persona["description"]),
  "DIALOGUE_EXAMPLES"=>{pieces.extend(lore.remove("BEFORE_EM").unwrap_or_default());pieces.push(piece(s(&block["name"]),s(&block["role"]),s(&card["mesExample"])));pieces.extend(lore.remove("AFTER_EM").unwrap_or_default());continue},
  "MAIN"|"POST_HISTORY"=>{let x=s(&card[if marker=="MAIN"{"systemPrompt"}else{"postHistoryInstructions"}]);if !b(&block["forbidOverrides"])&&!x.is_empty(){orig=Some(fallback);x}else{fallback}},_=>fallback};
+ let trimmed=text.trim();if !trimmed.is_empty(){emitted.insert(trimmed.to_owned());}
  let mut p=piece(s(&block["name"]),s(&block["role"]),text);
  if let Some(ov)=orig{p["_original"]=json!(ov);}
  if block["injectionPosition"]=="IN_CHAT_DEPTH"{depth.push((num(&block["injectionDepth"],4),p))}else{pieces.push(p)}
+ }
+ let extra_id=m.vars.get(EXTRA_PRESET_KEY).map(|x|x.trim().to_owned()).unwrap_or_default();
+ if !extra_id.is_empty()&&extra_id!=s(&preset["id"]){
+  let extra=find(d,"presets",&json!(extra_id));
+  if extra.is_object(){
+   for block in list(&extra["blocks"]).iter().filter(|v|v["enabled"]!=false){
+    let marker=s(&block["marker"]);
+    if matches!(marker,"CHAT_HISTORY"|"WORLD_INFO_BEFORE"|"WORLD_INFO_AFTER"|"CHAR_DESCRIPTION"|"CHAR_PERSONALITY"|"SCENARIO"|"PERSONA"|"DIALOGUE_EXAMPLES"){continue}
+    let text=s(&block["content"]);let trimmed=text.trim();
+    if trimmed.is_empty()||!emitted.insert(trimmed.to_owned()){continue}
+    let label=format!("叠加预设 · {} · {}",s(&extra["name"]),s(&block["name"]));
+    let p=piece(&label,s(&block["role"]),text);
+    if block["injectionPosition"]=="IN_CHAT_DEPTH"{depth.push((num(&block["injectionDepth"],4),p))}else{pieces.push(p)}
+   }
+  }
  }
  let idx_before_hist=start.unwrap_or(pieces.len());
  if !after.is_empty(){let added=after.len();pieces.splice(idx_before_hist..idx_before_hist,after);if let Some(st)=start.as_mut(){*st+=added;}}
@@ -97,8 +163,7 @@ pub fn assemble(d:&V,c:&V,ext:&V)->V{
  }
  let idx=start.unwrap_or(pieces.len());pieces.splice(idx..idx,history);
  if c["autoOptionsOverride"].as_bool().unwrap_or(b(&prefs["autoOptionsEnabled"])||b(&g["enableOptionsHintInjection"])){
- let n=num(&prefs["autoOptionsCount"],3).clamp(2,5);let example=(1..=n).map(|i|format!("选项{i}")).collect::<Vec<_>>().join("|");
- pieces.push(piece("行动选项","SYSTEM",&format!("在回复的最后另起一行附上 {n} 个简短的下一步行动选项（贴合当前剧情、每项不超过 14 字），严格使用格式：<options>{example}</options>。") ))}
+ pieces.push(piece("行动选项","SYSTEM",&options_instruction(d,prefs)))}
  // Expand macros and run placement regexes in final prompt order (parity with Android PromptPipeline.kt)
  let mut total=0i64;
  pieces.retain_mut(|p|{

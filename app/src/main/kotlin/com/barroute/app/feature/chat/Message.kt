@@ -3,8 +3,11 @@ package com.barroute.app.feature.chat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.positionChange
+import kotlin.math.abs
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -116,20 +119,20 @@ fun Ui.Bubble(
             val cleaned =
                 RegexEngine.splitDrawTags(RegexEngine.splitOptions(node.content).first).first
             val macroExpanded = displayText(cleaned, card, chat)
-            RegexEngine.apply(
-                macroExpanded,
-                scripts,
-                if (user) RegexPlacement.USER_INPUT else RegexPlacement.AI_OUTPUT,
-                depth,
-                false,
-                regexMacros,
-            )
+            val expanded =
+                RegexEngine.apply(
+                    macroExpanded,
+                    scripts,
+                    if (user) RegexPlacement.USER_INPUT else RegexPlacement.AI_OUTPUT,
+                    depth,
+                    false,
+                    regexMacros,
+                )
+            RegexEngine.stripOrphanStatusTags(expanded)
         }
     val limit = with(LocalDensity.current) { 28.dp.toPx() }
     val screen = with(LocalDensity.current) { LocalConfiguration.current.screenWidthDp.dp.toPx() }
     var origin by remember { mutableFloatStateOf(0f) }
-    var distance by remember { mutableFloatStateOf(0f) }
-    var allowed by remember { mutableStateOf(false) }
     val onEdit by rememberUpdatedState(edit)
     val onMenu by rememberUpdatedState(menu)
     val onSwipe by rememberUpdatedState(swipe)
@@ -148,23 +151,39 @@ fun Ui.Bubble(
                         greetingIndex,
                         screen,
                     ) {
-                        detectHorizontalDragGestures(
-                            onDragStart = {
-                                distance = 0f
-                                allowed = (it.x + origin) in (limit + 1)..(screen - limit - 1)
-                            },
-                            onDragEnd = {
-                                if (allowed && kotlin.math.abs(distance) > limit * 1.7f) {
-                                    val delta = if (distance > 0) -1 else 1
-                                    if (canSwipeGreeting) onGreetSwipe(delta) else onSwipe(delta)
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            val startX = down.position.x + origin
+                            if (startX !in (limit + 1)..(screen - limit - 1)) return@awaitEachGesture
+                            val touchSlop = viewConfiguration.touchSlop
+                            var totalDx = 0f
+                            var totalDy = 0f
+                            var horizontalLocked = false
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                if (!change.pressed) {
+                                    if (horizontalLocked && abs(totalDx) > limit * 1.7f) {
+                                        val delta = if (totalDx > 0) -1 else 1
+                                        if (canSwipeGreeting) onGreetSwipe(delta) else onSwipe(delta)
+                                    }
+                                    break
                                 }
-                                distance = 0f
-                            },
-                            onDragCancel = { distance = 0f },
-                        ) { event, delta ->
-                            if (allowed) {
-                                distance += delta
-                                event.consume()
+                                val delta = change.positionChange()
+                                totalDx += delta.x
+                                totalDy += delta.y
+                                if (!horizontalLocked) {
+                                    if (abs(totalDy) > touchSlop && abs(totalDy) >= abs(totalDx) * 0.8f) {
+                                        // 明确为垂直滚动意图时立即放弃，绝不抢占向上/向下滑动
+                                        break
+                                    }
+                                    if (abs(totalDx) > touchSlop && abs(totalDx) > abs(totalDy) * 1.5f) {
+                                        horizontalLocked = true
+                                        change.consume()
+                                    }
+                                } else {
+                                    change.consume()
+                                }
                             }
                         }
                     }

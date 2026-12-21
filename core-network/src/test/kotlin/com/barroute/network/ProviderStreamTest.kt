@@ -151,6 +151,37 @@ class ProviderStreamTest {
     }
 
     @Test
+    fun multilineRawJsonFallbackInStreamMode() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(
+                MockResponse().setBody(
+                    """
+                    {
+                      "choices": [
+                        {
+                          "message": {
+                            "content": "multiline-ok"
+                          }
+                        }
+                      ]
+                    }
+                    """.trimIndent()
+                )
+            )
+            val p = profile(OPENAI_COMPAT, server.url("/").toString())
+            val events =
+                OpenAICompat()
+                    .streamGenerate(p, null, prompt, GenerationSettings(stream = true))
+                    .toList()
+            assertEquals(
+                "multiline-ok",
+                events.filterIsInstance<StreamEvent.ContentDelta>().joinToString("") { it.text },
+            )
+            assertTrue(events.last() is StreamEvent.Done)
+        }
+    }
+
+    @Test
     fun badParameter() = runBlocking {
         MockWebServer().use { server ->
             server.enqueue(
@@ -227,7 +258,7 @@ class ProviderStreamTest {
                     GenerationSettings(),
                 )
         assertEquals(2, o.mapAt("options").num("temperature"))
-        assertEquals(8192, o.mapAt("options").num("num_ctx"))
+        assertEquals(32768, o.mapAt("options").num("num_ctx"))
         assertFalse(
             "min_p" in
                 OpenAICompat()

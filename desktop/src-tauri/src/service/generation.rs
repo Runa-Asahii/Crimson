@@ -76,7 +76,7 @@ async fn generate(app:&tauri::AppHandle,store:&db::Store,op:&str,v:&V,partial:Ar
  if op=="gen.hints"{
   let n=num(&prefs["autoOptionsCount"],3).clamp(2,5);
   let hist=chain(&d,&c).into_iter().rev().take(4).collect::<Vec<_>>().into_iter().rev().map(|x|format!("{}: {}",s(&x["speakerName"]),s(&regex_engine::split(s(&x["content"]))["text"]))).collect::<Vec<_>>().join("\n");
-  let prompt=format!("根据以下最近剧情，提供 {n} 个简短自然的下一步行动选项（每项不超过14字），只用竖线分隔输出，不要解释：\n{hist}");
+  let prompt=hints_instruction(&d,&prefs,&hist);
   let raw=ask(store,&profile,&prompt).await?;
   let opts:Vec<String>=raw.split(['|','\n']).map(|x|re(r"^(?:[-*•·]|\d+[.、)）])\s*").replace(x.trim(),"").trim().to_owned()).filter(|x|!x.is_empty()).take(n as usize).collect();
   return Ok(json!({"hints":opts,"options":opts}));

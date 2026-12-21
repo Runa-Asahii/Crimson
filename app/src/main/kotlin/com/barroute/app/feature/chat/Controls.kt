@@ -1,10 +1,44 @@
 package com.barroute.app.feature.chat
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.HelpOutline
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Psychology
+import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.RadioButtonChecked
+import androidx.compose.material.icons.rounded.RadioButtonUnchecked
+import androidx.compose.material.icons.rounded.Restore
+import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -84,6 +118,17 @@ fun Ui.Controls(chat: ChatSession, show: (String) -> Unit) {
     val preset = l.preset(chat)
     var local by remember(chat.id) { mutableStateOf(chat) }
     var g by remember(preset.id, preset.updatedAt) { mutableStateOf(preset.generationSettings) }
+    var optCustomDraft by remember(pref.autoOptionsCustomPrompt) { mutableStateOf(pref.autoOptionsCustomPrompt) }
+    val extraPresetId =
+        l.variables
+            .firstOrNull {
+                it.chatId == chat.id &&
+                    it.key == com.barroute.engine.model.BuiltinDirectives.EXTRA_PRESET_KEY
+            }
+            ?.value
+            ?.trim()
+            .orEmpty()
+    val otherPresets = l.presets.filter { it.id != preset.id }
     var showAdvancedSamplers by remember(chat.id) { mutableStateOf(pref.expert) }
     var showAdvancedNote by
         remember(chat.id) {
@@ -95,8 +140,49 @@ fun Ui.Controls(chat: ChatSession, show: (String) -> Unit) {
     ModelPick(chat)
     Pick("提示词预设", l.presets, preset, { it.name }) { v ->
         update {
-            chats.firstOrNull { it.id == chat.id }?.let { put(it.copy(activePresetId = v.id)) }
-                ?: this
+            var next =
+                chats.firstOrNull { it.id == chat.id }?.let { put(it.copy(activePresetId = v.id)) }
+                    ?: this
+            if (extraPresetId == v.id) {
+                next =
+                    next.copy(
+                        variables =
+                            next.variables.filterNot {
+                                it.chatId == chat.id &&
+                                    it.key == com.barroute.engine.model.BuiltinDirectives.EXTRA_PRESET_KEY
+                            }
+                    )
+            }
+            next
+        }
+    }
+    if (otherPresets.isNotEmpty()) {
+        Caption("叠加副预设（可选 · 仅叠加正文规则，采样以主预设为准）")
+        FlowPills {
+            Chip("无叠加", extraPresetId.isEmpty() || otherPresets.none { it.id == extraPresetId }) {
+                update {
+                    copy(
+                        variables =
+                            variables.filterNot {
+                                it.chatId == chat.id &&
+                                    it.key == com.barroute.engine.model.BuiltinDirectives.EXTRA_PRESET_KEY
+                            }
+                    )
+                }
+            }
+            otherPresets.forEach { op ->
+                Chip(op.name, extraPresetId == op.id) {
+                    update {
+                        put(
+                            ChatVariable(
+                                chat.id,
+                                com.barroute.engine.model.BuiltinDirectives.EXTRA_PRESET_KEY,
+                                op.id,
+                            )
+                        )
+                    }
+                }
+            }
         }
     }
     Pick("我的人设", l.personas, l.persona(chat), { it.name }) { v ->
@@ -116,6 +202,56 @@ fun Ui.Controls(chat: ChatSession, show: (String) -> Unit) {
         if (effectiveAutoOptions) {
             Pick("选项数量", listOf(2, 3, 4, 5), pref.autoOptionsCount, { "$it 项" }) { count ->
                 preference { it.copy(autoOptionsCount = count) }
+            }
+            Caption("选项长度")
+            FlowPills {
+                com.barroute.engine.model.OptionsPromptPresets.lengthChoices.forEach { (len, label) ->
+                    Chip(label, pref.autoOptionsMaxChars == len) {
+                        preference { it.copy(autoOptionsMaxChars = len) }
+                    }
+                }
+            }
+            Caption("选项生成倾向（同步影响每轮选项与「换一批灵感」）")
+            FlowPills {
+                com.barroute.engine.model.OptionsPromptPresets.all.forEach { style ->
+                    Chip(style.label, pref.autoOptionsStyle == style.id) {
+                        preference { it.copy(autoOptionsStyle = style.id) }
+                    }
+                }
+            }
+            com.barroute.engine.model.OptionsPromptPresets.all
+                .firstOrNull { it.id == pref.autoOptionsStyle }
+                ?.hint
+                ?.let { Caption(it) }
+            if (pref.autoOptionsStyle == "custom") {
+                Field("自定义选项倾向指令", optCustomDraft, 3) { optCustomDraft = it }
+                Chip("应用自定义倾向") {
+                    preference { it.copy(autoOptionsCustomPrompt = optCustomDraft.trim()) }
+                    toast("已更新选项生成倾向")
+                }
+            }
+            Caption("叠加「选择指令」中的约束（可多选，与上方倾向叠加生效）")
+            FlowPills {
+                com.barroute.engine.model.BuiltinDirectives.all.forEach { d ->
+                    val picked = d.id in pref.autoOptionsDirectiveIds
+                    Chip(d.label, picked) {
+                        preference { p ->
+                            p.copy(autoOptionsDirectiveIds = p.autoOptionsDirectiveIds.toggle(d.id))
+                        }
+                    }
+                }
+                l.replies.sortedBy { it.order }.forEach { q ->
+                    val qKey = "qr:${q.id}"
+                    val picked = qKey in pref.autoOptionsDirectiveIds
+                    Chip(q.label, picked) {
+                        preference { p ->
+                            p.copy(autoOptionsDirectiveIds = p.autoOptionsDirectiveIds.toggle(qKey))
+                        }
+                    }
+                }
+            }
+            if (pref.autoOptionsDirectiveIds.isNotEmpty()) {
+                Caption("提示：所选指令原文会一并传给选项生成；若选中含长篇字数要求的指令，建议搭配较长选项或自定义要求。")
             }
         }
     }
@@ -161,6 +297,15 @@ fun Ui.Controls(chat: ChatSession, show: (String) -> Unit) {
 
     Label("采样设置 · " + preset.name)
     Glass {
+        Caption("最大上下文 Tokens（过小会导致早期历史被裁剪、失忆或场景跳转）")
+        FlowPills {
+            listOf(8192 to "8K", 16384 to "16K", 32768 to "32K", 65536 to "64K", 131072 to "128K")
+                .forEach { (tokens, label) ->
+                    Chip(label, g.maxContextTokens == tokens) {
+                        g = g.copy(maxContextTokens = tokens)
+                    }
+                }
+        }
         Settings(g, showAdvancedSamplers) { g = it }
         Toggle(
             if (showAdvancedSamplers) "收起完整 19 项酒馆采样器"
@@ -172,6 +317,9 @@ fun Ui.Controls(chat: ChatSession, show: (String) -> Unit) {
     }
 
     Action("保存对话配置与采样参数") {
+        if (optCustomDraft.trim() != pref.autoOptionsCustomPrompt) {
+            preference { it.copy(autoOptionsCustomPrompt = optCustomDraft.trim()) }
+        }
         update {
             val latestChat = chats.firstOrNull { it.id == chat.id } ?: return@update this
             val latestPreset = presets.firstOrNull { it.id == preset.id } ?: preset
@@ -222,43 +370,378 @@ fun Ui.Controls(chat: ChatSession, show: (String) -> Unit) {
 @Composable
 fun Ui.Memories(chat: ChatSession, onSummarize: () -> Unit = {}) {
     var summaryDraft by remember(chat.id, chat.summaryText) { mutableStateOf(chat.summaryText) }
+    var editingSummary by remember(chat.id) { mutableStateOf(false) }
+    var sumEnabled by remember(pref.summarizeConfig.enabled) { mutableStateOf(pref.summarizeConfig.enabled) }
+    var autoEnabled by remember(pref.summarizeConfig.autoEveryTurns) { mutableStateOf(pref.summarizeConfig.autoEveryTurns > 0) }
+    var autoTurnsText by remember(pref.summarizeConfig.autoEveryTurns) {
+        mutableStateOf((pref.summarizeConfig.autoEveryTurns.takeIf { it > 0 } ?: 8).toString())
+    }
+    var maxChars by remember(pref.summarizeConfig.maxSummaryChars) {
+        mutableStateOf(pref.summarizeConfig.maxSummaryChars.coerceIn(200, 10000))
+    }
+    var selectedProfileId by remember(pref.summarizeConfig.profileId) { mutableStateOf(pref.summarizeConfig.profileId) }
+    var selectedPresetId by remember(pref.summarizeConfig.promptPresetId) { mutableStateOf(pref.summarizeConfig.promptPresetId) }
+    var customPrompt by remember(pref.summarizeConfig.promptTemplate) { mutableStateOf(pref.summarizeConfig.promptTemplate) }
+    var showAdvanced by remember(chat.id) { mutableStateOf(false) }
     var memory by remember(chat.id) { mutableStateOf("") }
     var docInput by remember(chat.id) { mutableStateOf("") }
     var ragQuery by remember(chat.id) { mutableStateOf("") }
     var k by remember(chat.id) { mutableStateOf("") }
     var v by remember(chat.id) { mutableStateOf("") }
 
-    Label("剧情总结（Summarize 扩展）")
-    Glass {
-        Caption(
-            if (pref.summarizeConfig.enabled)
-                "已开启自动注入（深度 @${pref.summarizeConfig.depth}）。可点下方按钮由 AI 一键总结当前剧情，也可手动修订。"
-            else "当前总结注入已关闭，可在扩展中心开启。"
-        )
-        Field("当前存档剧情摘要", summaryDraft, 4) { summaryDraft = it }
-        FlowPills {
-            CompactPill("✨ AI 一键总结剧情", chosen = true) { onSummarize() }
-            CompactPill("保存摘要") {
-                val text = summaryDraft.trim()
-                update {
-                    chats.firstOrNull { it.id == chat.id }?.let {
-                        put(it.copy(summaryText = text, updatedAt = now()))
-                    } ?: this
+    val prevSummary =
+        remember(l.variables, chat.id) {
+            l.variables
+                .firstOrNull {
+                    it.chatId == chat.id &&
+                        it.key == com.barroute.engine.model.BuiltinDirectives.PREV_SUMMARY_KEY
                 }
-                toast("已保存剧情摘要")
+                ?.value
+                .orEmpty()
+        }
+    val pinnedList = remember(l.memories, chat.id) { l.memories.filter { it.chatId == chat.id } }
+    val pinnedChars = remember(pinnedList) { pinnedList.sumOf { it.text.length } }
+    val isDark = pref.theme < 3
+    val cardBg = if (isDark) Color(0xFF1A1B20) else ink.surface
+    val cardStroke = if (isDark) Color(0x22FFFFFF) else ink.stroke
+
+    fun saveAll() {
+        val parsedTurns = autoTurnsText.trim().toIntOrNull()?.coerceIn(4, 30) ?: 8
+        val nextCfg =
+            pref.summarizeConfig.copy(
+                enabled = sumEnabled,
+                autoEveryTurns = if (autoEnabled) parsedTurns else 0,
+                maxSummaryChars = maxChars,
+                profileId = selectedProfileId,
+                promptPresetId = selectedPresetId,
+                promptTemplate = customPrompt.trim().ifBlank { pref.summarizeConfig.promptTemplate },
+            )
+        val trimmedSummary = summaryDraft.trim()
+        preference { it.copy(summarizeConfig = nextCfg) }
+        update {
+            val ch = chats.firstOrNull { it.id == chat.id } ?: return@update this
+            var next = this
+            if (trimmedSummary != ch.summaryText && ch.summaryText.isNotBlank()) {
+                next =
+                    next.put(
+                        ChatVariable(
+                            chat.id,
+                            com.barroute.engine.model.BuiltinDirectives.PREV_SUMMARY_KEY,
+                            ch.summaryText,
+                        )
+                    )
             }
-            if (summaryDraft.isNotBlank()) {
-                CompactPill("清空") {
-                    summaryDraft = ""
-                    update {
-                        chats.firstOrNull { it.id == chat.id }?.let {
-                            put(it.copy(summaryText = "", summaryUpToCount = 0, updatedAt = now()))
-                        } ?: this
+            next.put(ch.copy(summaryText = trimmedSummary, updatedAt = now()))
+        }
+        editingSummary = false
+        toast("已保存记忆设置")
+    }
+
+    // 1. 记忆总结主开关卡片
+    Row(
+        Modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(cardBg)
+            .border(0.6.dp, cardStroke, RoundedCornerShape(14.dp))
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Icon(Icons.Rounded.Psychology, null, Modifier.size(26.dp), tint = ink.primary)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text("记忆总结", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = ink.text)
+            Text(
+                if (sumEnabled) "已开启 · 对话将注入记忆内容（深度 @${pref.summarizeConfig.depth}）"
+                else "已关闭 · 对话不注入剧情总结",
+                fontSize = 11.5.sp,
+                color = ink.muted,
+            )
+        }
+        Switch(sumEnabled, { sumEnabled = it })
+    }
+
+    // 2. 自动总结与轮数提醒卡片
+    Row(
+        Modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(cardBg)
+            .border(0.6.dp, cardStroke, RoundedCornerShape(14.dp))
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Icon(Icons.Rounded.Sync, null, Modifier.size(24.dp), tint = ink.accent)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("自动总结", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = ink.text)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text("每", fontSize = 12.sp, color = ink.muted)
+                BasicTextField(
+                    value = autoTurnsText,
+                    onValueChange = { raw -> autoTurnsText = raw.filter { it.isDigit() }.take(2) },
+                    modifier =
+                        Modifier.width(46.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(ink.bg)
+                            .border(0.7.dp, cardStroke, RoundedCornerShape(6.dp))
+                            .padding(vertical = 4.dp),
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    textStyle = TextStyle(color = ink.text, fontSize = 12.5.sp, textAlign = TextAlign.Center),
+                    cursorBrush = SolidColor(ink.primary),
+                )
+                Text("轮触发（关闭时改为底部提醒）", fontSize = 11.5.sp, color = ink.muted)
+            }
+            Text("建议轮数区间：6~10 轮（本地模型调用，无额外费用）", fontSize = 10.5.sp, color = ink.muted.copy(alpha = 0.8f))
+        }
+        Switch(autoEnabled, { autoEnabled = it })
+    }
+
+    // 3. 总结内容大卡片（字数计数 / 编辑 / 恢复上一次 / 立即总结）
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text("总结内容", Modifier.weight(1f), fontSize = 13.5.sp, fontWeight = FontWeight.Medium, color = ink.text)
+        Text("${summaryDraft.length}/$maxChars 字", fontSize = 11.5.sp, color = ink.muted)
+    }
+    Column(
+        Modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(cardBg)
+            .border(0.6.dp, cardStroke, RoundedCornerShape(14.dp))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        if (editingSummary) {
+            Field("编辑剧情总结", summaryDraft, 6) { summaryDraft = it }
+        } else {
+            Text(
+                summaryDraft.ifBlank { "暂无总结内容，点击下方「立即总结」自动提炼当前剧情。" },
+                color = if (summaryDraft.isBlank()) ink.muted else ink.text,
+                fontSize = 13.sp,
+                lineHeight = 20.sp,
+            )
+        }
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+        ) {
+            Row(
+                Modifier.clip(CircleShape)
+                    .clickable {
+                        editingSummary = !editingSummary
+                        if (!editingSummary) toast("编辑完成，记得点击底部保存设置")
                     }
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Icon(Icons.Rounded.Edit, null, Modifier.size(14.dp), tint = ink.text)
+                Text(if (editingSummary) "完成编辑" else "编辑", fontSize = 12.sp, color = ink.text)
+            }
+            Row(
+                Modifier.clip(CircleShape)
+                    .clickable(enabled = prevSummary.isNotBlank()) {
+                        if (prevSummary.isNotBlank()) {
+                            summaryDraft = prevSummary
+                            toast("已恢复上一版总结，点保存生效")
+                        }
+                    }
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Icon(
+                    Icons.Rounded.Restore,
+                    null,
+                    Modifier.size(14.dp),
+                    tint = if (prevSummary.isNotBlank()) ink.text else ink.muted.copy(alpha = 0.45f),
+                )
+                Text(
+                    "恢复上一次",
+                    fontSize = 12.sp,
+                    color = if (prevSummary.isNotBlank()) ink.text else ink.muted.copy(alpha = 0.45f),
+                )
+            }
+            CompactPill("立即总结", chosen = true, icon = Icons.Rounded.AutoAwesome) {
+                saveAll()
+                onSummarize()
+            }
+        }
+    }
+
+    // 4. 总结字数上限档位
+    Label("总结字数上限")
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        listOf(500 to "简洁", 1000 to "均衡", 2000 to "详尽", 4000 to "长篇").forEach { (limit, tag) ->
+            val picked = maxChars == limit
+            Column(
+                Modifier.weight(1f)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (picked) ink.primary.copy(alpha = 0.16f) else cardBg)
+                    .border(
+                        if (picked) 1.dp else 0.6.dp,
+                        if (picked) ink.primary else cardStroke,
+                        RoundedCornerShape(10.dp),
+                    )
+                    .clickable { maxChars = limit }
+                    .padding(vertical = 10.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    "$limit",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (picked) ink.primary else ink.text,
+                )
+                Text(tag, fontSize = 10.5.sp, color = ink.muted)
+            }
+        }
+    }
+
+    // 5. 总结模型选择（纯本地模型配置档）
+    Label("总结模型")
+    Column(
+        Modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(cardBg)
+            .border(0.6.dp, cardStroke, RoundedCornerShape(14.dp))
+            .padding(6.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        @Composable
+        fun ModelChoiceRow(title: String, sub: String, picked: Boolean, onClick: () -> Unit) {
+            Row(
+                Modifier.fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (picked) ink.primary.copy(alpha = 0.14f) else Color.Transparent)
+                    .border(
+                        if (picked) 0.8.dp else 0.dp,
+                        if (picked) ink.primary else Color.Transparent,
+                        RoundedCornerShape(10.dp),
+                    )
+                    .clickable(onClick = onClick)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(title, fontSize = 13.5.sp, color = ink.text)
+                    if (sub.isNotBlank()) Text(sub, fontSize = 11.sp, color = ink.muted, maxLines = 1)
+                }
+                Icon(
+                    if (picked) Icons.Rounded.RadioButtonChecked else Icons.Rounded.RadioButtonUnchecked,
+                    null,
+                    Modifier.size(20.dp),
+                    tint = if (picked) ink.primary else ink.muted,
+                )
+            }
+        }
+        ModelChoiceRow(
+            "跟随当前对话模型",
+            l.profile(chat)?.modelId.orEmpty().ifBlank { "未配置默认模型" },
+            selectedProfileId.isBlank(),
+        ) { selectedProfileId = "" }
+        l.profiles.forEach { prof ->
+            ModelChoiceRow(prof.name, prof.modelId, selectedProfileId == prof.id) {
+                selectedProfileId = prof.id
+            }
+        }
+    }
+
+    // 6. 总结提示词模板选择
+    Label("总结提示词")
+    Column(
+        Modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(cardBg)
+            .border(0.6.dp, cardStroke, RoundedCornerShape(14.dp))
+            .padding(6.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        com.barroute.engine.model.SummaryPromptPresets.all.forEach { preset ->
+            val picked = selectedPresetId == preset.id
+            Row(
+                Modifier.fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (picked) ink.primary.copy(alpha = 0.14f) else Color.Transparent)
+                    .border(
+                        if (picked) 0.8.dp else 0.dp,
+                        if (picked) ink.primary else Color.Transparent,
+                        RoundedCornerShape(10.dp),
+                    )
+                    .clickable { selectedPresetId = preset.id }
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(preset.label, Modifier.weight(1f), fontSize = 13.5.sp, color = ink.text)
+                Icon(
+                    Icons.AutoMirrored.Rounded.HelpOutline,
+                    "说明",
+                    Modifier.size(18.dp).clickable { toast(preset.hint) },
+                    tint = ink.muted,
+                )
+                Icon(
+                    if (picked) Icons.Rounded.RadioButtonChecked else Icons.Rounded.RadioButtonUnchecked,
+                    null,
+                    Modifier.size(20.dp),
+                    tint = if (picked) ink.primary else ink.muted,
+                )
+            }
+        }
+        if (selectedPresetId == "custom") {
+            Box(Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
+                Field("自定义总结提示词（支持 {{max}}）", customPrompt, 4) { customPrompt = it }
+            }
+        }
+    }
+
+    // 7. 记忆锚点（原钉选记忆）
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Icon(Icons.Rounded.PushPin, null, Modifier.size(16.dp), tint = ink.primary)
+        Text(" 记忆锚点", Modifier.weight(1f), fontSize = 13.5.sp, fontWeight = FontWeight.Medium, color = ink.text)
+        Text("${pinnedList.size} 条 · $pinnedChars 字", fontSize = 11.5.sp, color = ink.muted)
+    }
+    Caption("始终注入每次请求的上下文，适合锁死关键设定与重要承诺。")
+    pinnedList.forEach { m ->
+        key(m.id) {
+            var text by remember(m.text) { mutableStateOf(m.text) }
+            Glass {
+                Field("记忆锚点", text, 2) { text = it }
+                Strip {
+                    Chip("更新") { save(m.copy(text = text)) }
+                    Chip("移除") { update { without(m) } }
                 }
             }
         }
     }
+    Field("新记忆锚点", memory, 2) { memory = it }
+    Chip("＋ 添加锚点") {
+        if (memory.isNotBlank()) {
+            save(MemoryEntry(newId(), chat.id, memory))
+            memory = ""
+        }
+    }
+
+    // 8. 底部保存设置主按钮
+    Box(
+        Modifier.fillMaxWidth()
+            .padding(top = 6.dp)
+            .height(44.dp)
+            .clip(CircleShape)
+            .background(ink.primary)
+            .clickable { saveAll() },
+        contentAlignment = Alignment.Center,
+    ) {
+        Text("保存设置", color = Color.White, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
+    }
+
+    // 高级区折叠：向量存储 RAG + 聊天变量（保持 100% 酒馆全功能不削减）
+    Toggle("展开向量记忆与聊天变量（高级）", showAdvanced) { showAdvanced = it }
+    if (!showAdvanced) return
 
     Label("向量存储长期记忆（Vector Storage）")
     Glass {
@@ -324,32 +807,9 @@ fun Ui.Memories(chat: ChatSession, onSummarize: () -> Unit = {}) {
         }
     }
 
-    Label("钉选记忆")
-    Caption("钉选记忆会进入每次发送的上下文。")
-    l.memories
-        .filter { it.chatId == chat.id }
-        .forEach { m ->
-            key(m.id) {
-                var text by remember(m.text) { mutableStateOf(m.text) }
-                Glass {
-                    Field("记忆", text, 2) { text = it }
-                    Strip {
-                        Chip("更新") { save(m.copy(text = text)) }
-                        Chip("移除") { update { without(m) } }
-                    }
-                }
-            }
-        }
-    Field("新记忆", memory, 2) { memory = it }
-    Chip("＋ 钉选") {
-        if (memory.isNotBlank()) {
-            save(MemoryEntry(newId(), chat.id, memory))
-            memory = ""
-        }
-    }
     Label("聊天变量（与酒馆宏 & MVU 重前端实时互通）")
     l.variables
-        .filter { it.chatId == chat.id }
+        .filter { it.chatId == chat.id && !it.key.startsWith("__br_") }
         .forEach { x ->
             Glass {
                 Item(x.key, x.value) {

@@ -47,6 +47,10 @@ data class PreferencesState(
     val defaultBgPreset: Int = 1, // 0=纯色暗场, 1=夜航微雨, 2=绯月深殿, 3=微醺霓虹, 4=暖阳庭院
     val autoOptionsEnabled: Boolean = true,
     val autoOptionsCount: Int = 3,
+    val autoOptionsStyle: String = "balanced",
+    val autoOptionsCustomPrompt: String = "",
+    val autoOptionsMaxChars: Int = 14,
+    val autoOptionsDirectiveIds: List<String> = emptyList(),
     val allowFrontendExternalCdn: Boolean = false, // 重前端卡片外部 CDN 资源放行开关
     val fontPath: String? = null,
     val notificationAsked: Boolean = false,
@@ -86,6 +90,10 @@ data class PreferencesState(
         defaultBgPreset = 1,
         autoOptionsEnabled = true,
         autoOptionsCount = 3,
+        autoOptionsStyle = "balanced",
+        autoOptionsCustomPrompt = "",
+        autoOptionsMaxChars = 14,
+        autoOptionsDirectiveIds = emptyList(),
         fontPath = null,
         openingCurtain = true,
         rightDockExpanded = true,

@@ -26,7 +26,7 @@ pub fn command(store:&db::Store,op:&str,v:&V)->Result<V>{
  "lib.prefs"=>store.edit(|d|{let mut patch=v["patch"].clone();ensure!(patch.is_object());for key in db::prefs::SYNC_DEVICE_LOCAL{patch.as_object_mut().unwrap().remove(key);}
  if let Some(tts)=patch.get_mut("ttsConfig"){credentials(tts,&v["key"])?}
  merge(&mut d["prefs"],&patch);Ok(V::Null)}),
- "lib.reset"=>store.edit(|d|{let def=db::prefs::init();for k in ["theme","fontSize","lineHeightMultiplier","paragraphCompact","cardOpacity","cardBorderVisible","cardRadiusDp","bgDim","bgBlurDp","useAvatarAsFallbackBg","globalBgPath","defaultBgPreset","autoOptionsEnabled","autoOptionsCount","fontPath","openingCurtain","rightDockExpanded","ctrlEnter"]{d["prefs"][k]=def[k].clone()}Ok(V::Null)}),
+ "lib.reset"=>store.edit(|d|{let def=db::prefs::init();for k in ["theme","fontSize","lineHeightMultiplier","paragraphCompact","cardOpacity","cardBorderVisible","cardRadiusDp","bgDim","bgBlurDp","useAvatarAsFallbackBg","globalBgPath","defaultBgPreset","autoOptionsEnabled","autoOptionsCount","autoOptionsStyle","autoOptionsCustomPrompt","autoOptionsMaxChars","autoOptionsDirectiveIds","fontPath","openingCurtain","rightDockExpanded","ctrlEnter"]{d["prefs"][k]=def[k].clone()}Ok(V::Null)}),
  "lib.rollback"=>store.edit(|d|{let snap=find(d,"snapshots",id).clone();let k=table_for_target(s(&snap["targetType"])).context("不支持的快照类型")?;let row=serde_json::from_str(s(&snap["payloadJson"]))?;snapshot(d,k,&find(d,k,&snap["targetId"]).clone(),"回滚前")?;db::put(d,k,row)?;Ok(V::Null)}),
  _=>store.edit(|d|{
  let pref=matches!(k,"imageProfiles"|"installedExtensions");ensure!(pref||db::TABLES.iter().any(|(_,key,_)|*key==k));

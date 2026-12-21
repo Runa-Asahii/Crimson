@@ -187,8 +187,8 @@ data class ConnectionProfile(
 
 @Serializable
 data class GenerationSettings(
-    val maxContextTokens: Int = 8192,
-    val maxResponseTokens: Int = 1024,
+    val maxContextTokens: Int = 32768,
+    val maxResponseTokens: Int = 4096,
     val temperature: Double = 0.85,
     val topP: Double = 0.92,
     val topK: Int = 0, // 0 = disabled
@@ -430,14 +430,16 @@ data class ExtensionPromptInjection(
 @Serializable
 data class SummarizeConfig(
     val enabled: Boolean = true,
-    val autoEveryTurns: Int = 0, // 0=仅手动，>0=每 N 轮自动触发总结
+    val autoEveryTurns: Int = 0, // 0=仅手动提醒（默认每 8 轮提示），>0=每 N 轮自动触发总结
     val position: Int = 1, // 0=角色设定后, 1=聊天深度 @D, 2=系统最前
     val depth: Int = 4,
     val role: MessageRole = MessageRole.SYSTEM,
-    val maxSummaryChars: Int = 500,
+    val maxSummaryChars: Int = 1000,
     val promptTemplate: String =
         "请用简洁客观的中文总结以上剧情的关键进展、人物关系变化、重要承诺与当前所处场景（控制在 {{max}} 字以内），保留核心事实，不要虚构。",
     val injectionTemplate: String = "[前情剧情总结]\n{{summary}}",
+    val profileId: String = "", // 空 = 跟随当前对话模型
+    val promptPresetId: String = "plot_priority",
 )
 
 @Serializable

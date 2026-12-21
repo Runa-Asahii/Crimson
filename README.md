@@ -61,7 +61,7 @@
 校验下载文件（Windows PowerShell）：
 
 ```powershell
-Get-FileHash .\crimson-v1.3.2-windows-x64-setup.exe -Algorithm SHA256
+Get-FileHash .\crimson-v1.3.3-windows-x64-setup.exe -Algorithm SHA256
 # 将输出的 Hash 与 SHA256SUMS.txt 中对应行比对（不区分大小写）
 ```
 
@@ -270,7 +270,7 @@ npm run tauri build
 ```
 
 - **绿色单文件程序**：`desktop/src-tauri/target/release/bar-route.exe`（发布打包脚本会将其重命名为 `crimson.exe`；在同目录新建空文件 `portable.flag` 即可启用免安装便携模式，所有数据保存在同目录 `data/` 下）
-- **Windows 安装包**：`desktop/src-tauri/target/release/bundle/nsis/Crimson_1.3.2_x64-setup.exe`
+- **Windows 安装包**：`desktop/src-tauri/target/release/bundle/nsis/Crimson_1.3.3_x64-setup.exe`
 
 ### 二、Android 端（Kotlin + Jetpack Compose）与双端实时联调测试
 

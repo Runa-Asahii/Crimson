@@ -3,6 +3,7 @@ import {ref,computed,watch,onUnmounted} from 'vue'
 import Fields from './Fields.vue'
 import ConnectionEditorModal from './ConnectionEditorModal.vue'
 import {useLibrary,titles} from '../../stores/library'
+import {BUILTIN_DIRECTIVES,type BuiltinDirective} from '../../data/builtinDirectives'
 import {call,toast,clone,confirmAction,type Row} from '../../api/tauri'
 const props=defineProps<{kind:string;initial:Row}>()
 const emit=defineEmits(['done'])
@@ -31,6 +32,11 @@ watch([row,sample,depth],()=>{
  },240)
 },{deep:true})
 function add(){const entry=props.kind==='books'?{...clone(l.defs.LoreEntry),uid:Math.max(0,...items.value.map(x=>x.uid))+1}:{...clone(l.defs.PromptBlock),identifier:crypto.randomUUID()};items.value.push(entry)}
+function addDirective(d:BuiltinDirective){
+ if(items.value.some(x=>x.identifier===d.id||x.name===d.label))return toast(`已存在「${d.label}」积木`)
+ items.value.push({...clone(l.defs.PromptBlock),identifier:d.id,name:d.label,role:'SYSTEM',content:d.content,enabled:true,marker:'NONE',injectionPosition:'IN_CHAT_DEPTH',injectionDepth:0})
+ toast(`已插入「${d.label}」（记得点击保存）`)
+}
 function move(i:number,n:number){if(i>=0&&n>=0&&i<items.value.length&&n<items.value.length&&i!==n)items.value.splice(n,0,...items.value.splice(i,1));drag.value=-1}
 async function submit(){
  if(saving.value)return
@@ -46,6 +52,7 @@ async function rollback(id:string){if(await confirmAction('恢复此版本并保
 <ConnectionEditorModal v-if="kind==='profiles'" :row="row" :secret="secret"/>
 <details v-if="row.generationSettings" :open="l.p.expert"><summary>生成配置与采样参数</summary><Fields :row="row.generationSettings"/></details>
 <template v-if="row[array]"><header><h3>{{kind==='books'?'世界书条目':'提示词积木'}} · {{items.length}}</h3><button @click="add">＋ 新建</button></header>
+<div v-if="kind==='presets'" class="row wrap"><small>常用约束模板（点击插入 @0）：</small><button v-for="d in BUILTIN_DIRECTIVES" :key="d.id" @click="addDirective(d)">{{items.some(x=>x.identifier===d.id||x.name===d.label)?'✓ '+d.label:'＋ '+d.label}}</button></div>
 <details v-for="(entry,i) in items" :key="entry.uid??entry.identifier" @dragover.prevent @drop.prevent="move(drag,i)" @dragend="drag=-1"><summary draggable="true" @dragstart="drag=i"><span class="link">⠿　{{i+1}}</span> {{entry.name||entry.comment||'未命名'}} · {{entry.enabled?'启用':'停用'}}</summary><div class="stack"><Fields :row="entry"/><footer><button @click="move(i,i-1)">上移</button><button @click="move(i,i+1)">下移</button><button @click="items.splice(i,1)">移除</button></footer></div></details></template>
 <section v-if="kind==='books'||kind==='scripts'" class="glass stack"><h3>实时测试</h3><textarea v-model="sample" rows="3" :placeholder="kind==='books'?'输入测试文本（每行代表一条历史消息）':'输入测试文本'"/><label>{{kind==='books'?'当前轮次':'消息深度'}}<input type="number" v-model.number="depth"></label><small v-if="previewErr" style="color:var(--primary)">{{previewErr}}</small><p v-else>{{preview}}</p></section>
 <details v-if="row.rawExtensionsJson"><summary>原始扩展 JSON</summary><textarea v-model="row.rawExtensionsJson" rows="6"/></details>

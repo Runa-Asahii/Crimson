@@ -41,6 +41,7 @@ import com.barroute.app.designsystem.Action
 import com.barroute.app.designsystem.Caption
 import com.barroute.app.designsystem.Chip
 import com.barroute.app.designsystem.Field
+import com.barroute.app.designsystem.FlowPills
 import com.barroute.app.designsystem.Glass
 import com.barroute.app.designsystem.Item
 import com.barroute.app.designsystem.Label
@@ -58,6 +59,7 @@ import com.barroute.app.navigation.Route.PresetEditor
 import com.barroute.app.readFile
 import com.barroute.data.seed.Seeds
 import com.barroute.engine.cardio.StCodec
+import com.barroute.engine.model.BuiltinDirectives
 import com.barroute.engine.model.ConfigSnapshot
 import com.barroute.engine.model.GenerationSettings
 import com.barroute.engine.model.InjectionPosition
@@ -375,6 +377,34 @@ fun Ui.EditPreset(id: String) {
         Chip("＋ 文本积木") {
             p = p.copy(blocks = p.blocks + PromptBlock(newId(), "自定义"))
             edit = p.blocks.lastIndex
+        }
+        Caption("常用约束模板（点击一键插入到深度 @0，可自由编辑或开关）")
+        FlowPills {
+            BuiltinDirectives.all.forEach { d ->
+                val exists = p.blocks.any { it.identifier == d.id || it.name == d.label }
+                Chip(if (exists) "✓ ${d.label}" else "＋ ${d.label}", exists) {
+                    if (exists) {
+                        toast("已存在「${d.label}」积木")
+                    } else {
+                        p =
+                            p.copy(
+                                blocks =
+                                    p.blocks +
+                                        PromptBlock(
+                                            identifier = d.id,
+                                            name = d.label,
+                                            role = MessageRole.SYSTEM,
+                                            content = d.content,
+                                            enabled = true,
+                                            marker = PromptBlockMarker.NONE,
+                                            injectionPosition = InjectionPosition.IN_CHAT_DEPTH,
+                                            injectionDepth = 0,
+                                        )
+                            )
+                        toast("已插入「${d.label}」（记得点击右上角保存）")
+                    }
+                }
+            }
         }
         Glass { Settings(p.generationSettings, true) { p = p.copy(generationSettings = it) } }
         Label("历史快照")

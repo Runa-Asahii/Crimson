@@ -353,6 +353,28 @@ fun Ui.Replies() {
         },
     ) {
         Caption("输入框上方显示的快捷操作，支持 {{char}}、{{user}}、聊天变量以及 /send /setvar /roll 等酒馆斜杠命令。")
+        Caption("一键添加内置约束指令（默认填入输入框，可随时改为直接发送）")
+        com.barroute.app.designsystem.FlowPills {
+            com.barroute.engine.model.BuiltinDirectives.all.forEach { d ->
+                val exists = l.replies.any { it.label == d.label }
+                Chip(if (exists) "✓ ${d.label}" else "＋ ${d.label}", exists) {
+                    if (exists) {
+                        toast("已添加「${d.label}」快捷指令")
+                    } else {
+                        save(
+                            QuickReply(
+                                id = newId(),
+                                label = d.label,
+                                promptText = d.content,
+                                order = l.replies.size,
+                                autoSend = false,
+                            )
+                        )
+                        toast("已添加「${d.label}」到快捷指令栏")
+                    }
+                }
+            }
+        }
         l.replies
             .sortedBy { it.order }
             .forEach { p -> Glass { Item(p.label, p.promptText) { edit = p } } }

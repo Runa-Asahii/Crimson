@@ -65,11 +65,13 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -80,6 +82,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -129,6 +132,7 @@ import com.barroute.data.repository.removeNode
 import com.barroute.engine.extensions.ExpressionMatcher
 import com.barroute.engine.frontend.SlashCommandEngine
 import com.barroute.engine.frontend.SlashEffect
+import com.barroute.engine.model.BuiltinDirectives
 import com.barroute.engine.model.CharacterCard
 import com.barroute.engine.model.ChatVariable
 import com.barroute.engine.model.MemoryEntry
@@ -170,64 +174,64 @@ private fun Ui.RoomTopBar(
     onOpenControls: () -> Unit,
 ) {
     Row(
-        Modifier.fillMaxWidth()
+        modifier = Modifier.fillMaxWidth()
             .height(46.dp)
             .background(ink.bg.copy(alpha = 0.92f))
-            .padding(start = 4.dp, end = 6.dp),
+            .padding(start = 2.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         IconKey(Icons.AutoMirrored.Rounded.ArrowBack, "返回") { back() }
         Portrait(
             card,
-            Modifier.size(28.dp).clip(CircleShape).clickable(onClick = onOpenCharacter),
+            Modifier.size(26.dp).clip(CircleShape).clickable(onClick = onOpenCharacter),
         )
         Text(
             card.name.lineSequence().firstOrNull()?.trim().orEmpty(),
-            Modifier.weight(1f).clickable(onClick = onOpenCharacter),
+            Modifier.weight(1f).padding(start = 4.dp).clickable(onClick = onOpenCharacter),
             maxLines = 1,
-            fontSize = 15.sp,
+            fontSize = 14.5.sp,
             fontWeight = FontWeight.Medium,
             color = ink.text,
             overflow = TextOverflow.Ellipsis,
         )
-        IconButton(onOpenExtensions, Modifier.size(34.dp)) {
+        IconButton(onOpenExtensions, Modifier.size(30.dp)) {
             Icon(
                 Icons.Rounded.Extension,
                 "酒馆扩展中心",
-                Modifier.size(19.dp),
-                tint = ink.text.copy(alpha = 0.85f),
-            )
-        }
-        IconButton(onOpenBranches, Modifier.size(34.dp)) {
-            Icon(
-                Icons.Rounded.ChatBubbleOutline,
-                "剧情分支",
                 Modifier.size(18.dp),
                 tint = ink.text.copy(alpha = 0.85f),
             )
         }
-        IconButton(onToggleFavorite, Modifier.size(34.dp)) {
+        IconButton(onOpenBranches, Modifier.size(30.dp)) {
             Icon(
-                if (card.isFavorite) Icons.Rounded.Star else Icons.Rounded.StarBorder,
-                "收藏",
-                Modifier.size(20.dp),
-                tint = if (card.isFavorite) ink.primary else ink.text.copy(alpha = 0.85f),
-            )
-        }
-        IconButton(onRetryLast, Modifier.size(34.dp)) {
-            Icon(
-                Icons.Rounded.Refresh,
-                "重生成",
-                Modifier.size(19.dp),
+                Icons.Rounded.ChatBubbleOutline,
+                "剧情分支",
+                Modifier.size(17.dp),
                 tint = ink.text.copy(alpha = 0.85f),
             )
         }
-        IconButton(onOpenControls, Modifier.size(34.dp)) {
+        IconButton(onToggleFavorite, Modifier.size(30.dp)) {
+            Icon(
+                if (card.isFavorite) Icons.Rounded.Star else Icons.Rounded.StarBorder,
+                "收藏",
+                Modifier.size(18.dp),
+                tint = if (card.isFavorite) ink.primary else ink.text.copy(alpha = 0.85f),
+            )
+        }
+        IconButton(onRetryLast, Modifier.size(30.dp)) {
+            Icon(
+                Icons.Rounded.Refresh,
+                "重生成",
+                Modifier.size(18.dp),
+                tint = ink.text.copy(alpha = 0.85f),
+            )
+        }
+        IconButton(onOpenControls, Modifier.size(30.dp)) {
             Icon(
                 Icons.Rounded.Tune,
                 "控制面板",
-                Modifier.size(19.dp),
+                Modifier.size(18.dp),
                 tint = ink.text.copy(alpha = 0.85f),
             )
         }
@@ -568,9 +572,28 @@ fun Ui.RoomScreen(id: String, showIntro: Boolean = false) {
             coordinator.clear()
         }
     }
-    LaunchedEffect(chat.activeLeafNodeId, live.running) {
-        if (chain.isNotEmpty())
+    val isNearBottom by remember(chain.size) {
+        derivedStateOf {
+            val lastVisible = state.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            chain.isEmpty() || lastVisible >= chain.lastIndex - 1
+        }
+    }
+    var initializedScroll by remember(id) { mutableStateOf(false) }
+    LaunchedEffect(id, chain.isNotEmpty()) {
+        if (!initializedScroll && chain.isNotEmpty()) {
             state.scrollToItem(if (live.running) chain.size else chain.lastIndex)
+            initializedScroll = true
+        }
+    }
+    LaunchedEffect(chat.activeLeafNodeId) {
+        if (initializedScroll && chain.isNotEmpty() && isNearBottom) {
+            state.scrollToItem(if (live.running) chain.size else chain.lastIndex)
+        }
+    }
+    LaunchedEffect(live.running) {
+        if (initializedScroll && live.running && isNearBottom && chain.isNotEmpty()) {
+            state.scrollToItem(chain.size)
+        }
     }
     LaunchedEffect(live.content.length / 36) {
         if (
@@ -599,6 +622,40 @@ fun Ui.RoomScreen(id: String, showIntro: Boolean = false) {
                     ?.let { ExpressionMatcher.matchAsset(it.content, card.assets)?.localPath }
         }
 
+    val activeDirectives =
+        remember(l.variables, id) {
+            l.variables
+                .firstOrNull { it.chatId == id && it.key == BuiltinDirectives.VAR_KEY }
+                ?.value
+                ?.split(',')
+                ?.map { it.trim() }
+                ?.filter { it.isNotEmpty() }
+                ?.toSet()
+                .orEmpty()
+        }
+    val visibleTurnFloorCount =
+        remember(chain) { chain.count { !it.isHidden && it.deletedAt == null } }
+    val dismissedSumCount =
+        remember(l.variables, id) {
+            l.variables
+                .firstOrNull { it.chatId == id && it.key == BuiltinDirectives.SUM_DISMISSED_KEY }
+                ?.value
+                ?.toIntOrNull() ?: 0
+        }
+    val sumRemindInterval = 8
+    val sumPendingTurns =
+        (visibleTurnFloorCount - maxOf(chat.summaryUpToCount, dismissedSumCount)) / 2
+    val showSummaryReminder =
+        pref.summarizeConfig.enabled &&
+            pref.summarizeConfig.autoEveryTurns == 0 &&
+            !live.running &&
+            sumPendingTurns >= sumRemindInterval
+    LaunchedEffect(live.croppedHistoryCount, live.request?.chatId) {
+        if (live.request?.chatId == id && live.croppedHistoryCount > 0) {
+            toast("上下文已满，裁剪了 ${live.croppedHistoryCount} 条早期历史，建议在对话设置调大上下文")
+        }
+    }
+
     Box(Modifier.fillMaxSize().background(ink.bg)) {
         // 隐藏运行已启用的第三方酒馆扩展宿主（驱动 setExtensionPrompt / 事件监听 / 斜杠命令）
         if (pref.installedExtensions.any { it.enabled }) {
@@ -617,18 +674,25 @@ fun Ui.RoomScreen(id: String, showIntro: Boolean = false) {
             expressionPath = matchedExpressionPath,
         )
 
-        Column(Modifier.fillMaxSize().navigationBarsPadding()) {
+        Column(Modifier.fillMaxSize()) {
             RoomTopBar(
                 card = card,
                 onOpenCharacter = { go(CharacterDetail(card.id)) },
                 onOpenExtensions = { go(Extensions) },
                 onOpenBranches = { sheet = "剧情分支" },
                 onToggleFavorite = { save(card.copy(isFavorite = !card.isFavorite)) },
-                onRetryLast = { chain.lastOrNull { it.role == ASSISTANT }?.let(::retry) },
+                onRetryLast = {
+                    when (val last = chain.lastOrNull()) {
+                        null -> Unit
+                        else ->
+                            if (last.role == ASSISTANT) retry(last)
+                            else run(Request(id, Task.RETRY, target = last.id))
+                    }
+                },
                 onOpenControls = { sheet = "控制面板" },
             )
 
-            Box(Modifier.weight(1f).fillMaxWidth()) {
+            Box(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
                 LazyColumn(
                     Modifier.fillMaxSize(),
                     state = state,
@@ -777,7 +841,57 @@ fun Ui.RoomScreen(id: String, showIntro: Boolean = false) {
 
                     if (live.error != null && p != null)
                         item(key = "__live_error__") {
-                            Doctor(live.error, p) { fixed ->
+                            val curMax = preset.generationSettings.maxResponseTokens
+                            val curCtx = preset.generationSettings.maxContextTokens
+                            val raisedMax =
+                                when {
+                                    curMax < 4096 -> 4096
+                                    curMax < 8192 -> 8192
+                                    else -> curMax
+                                }
+                            val nextCtx = maxOf(curCtx, raisedMax * 4, 32768)
+                            Doctor(
+                                error = live.error,
+                                p = p,
+                                nextTokenTarget = raisedMax,
+                                onRaiseTokens =
+                                    if (raisedMax > curMax || nextCtx > curCtx) {
+                                        {
+                                            act {
+                                                repo.save(
+                                                    preset.copy(
+                                                        generationSettings =
+                                                            preset.generationSettings.copy(
+                                                                maxResponseTokens = raisedMax,
+                                                                maxContextTokens = nextCtx,
+                                                            ),
+                                                        updatedAt = now(),
+                                                    )
+                                                )
+                                                toast("已调至回复 $raisedMax / 上下文 $nextCtx tokens")
+                                                live.request?.let { coordinator.start(retryFromError(it)) }
+                                            }
+                                        }
+                                    } else null,
+                                onDisableThinking =
+                                    if (preset.generationSettings.enableThinking) {
+                                        {
+                                            act {
+                                                repo.save(
+                                                    preset.copy(
+                                                        generationSettings =
+                                                            preset.generationSettings.copy(
+                                                                enableThinking = false
+                                                            ),
+                                                        updatedAt = now(),
+                                                    )
+                                                )
+                                                toast("已关闭思考模式")
+                                                live.request?.let { coordinator.start(retryFromError(it)) }
+                                            }
+                                        }
+                                    } else null,
+                            ) { fixed ->
                                 act {
                                     repo.save(fixed)
                                     live.request?.let { coordinator.start(retryFromError(it)) }
@@ -828,9 +942,65 @@ fun Ui.RoomScreen(id: String, showIntro: Boolean = false) {
             Column(
                 Modifier.fillMaxWidth()
                     .background(ink.bg.copy(alpha = 0.96f))
+                    .navigationBarsPadding()
                     .padding(top = 6.dp, bottom = 7.dp),
                 verticalArrangement = Arrangement.spacedBy(7.dp),
             ) {
+                if (showSummaryReminder) {
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .padding(horizontal = 10.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (isDarkTheme) Color(0xFF231D27) else ink.surface)
+                            .border(0.7.dp, ink.primary.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            Icons.Rounded.Summarize,
+                            null,
+                            Modifier.size(16.dp),
+                            tint = ink.primary,
+                        )
+                        Text(
+                            "已推进 $sumPendingTurns 轮未总结剧情",
+                            Modifier.weight(1f),
+                            fontSize = 11.5.sp,
+                            color = ink.text,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            "立即总结",
+                            Modifier.clip(CircleShape)
+                                .background(ink.primary)
+                                .clickable { run(Request(id, Task.SUMMARIZE)) }
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                            fontSize = 11.sp,
+                            color = Color.White,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Text(
+                            "忽略",
+                            Modifier.clip(CircleShape)
+                                .clickable {
+                                    act {
+                                        repo.save(
+                                            ChatVariable(
+                                                id,
+                                                BuiltinDirectives.SUM_DISMISSED_KEY,
+                                                visibleTurnFloorCount.toString(),
+                                            )
+                                        )
+                                    }
+                                }
+                                .padding(horizontal = 6.dp, vertical = 4.dp),
+                            fontSize = 11.sp,
+                            color = ink.muted,
+                        )
+                    }
+                }
                 Row(
                     Modifier.fillMaxWidth()
                         .horizontalScroll(rememberScrollState())
@@ -843,6 +1013,7 @@ fun Ui.RoomScreen(id: String, showIntro: Boolean = false) {
                         text: String,
                         icon: ImageVector,
                         active: Boolean = false,
+                        onLongClick: (() -> Unit)? = null,
                         click: () -> Unit,
                     ) {
                         Row(
@@ -858,7 +1029,7 @@ fun Ui.RoomScreen(id: String, showIntro: Boolean = false) {
                                         )
                                     else Modifier
                                 )
-                                .clickable(onClick = click)
+                                .combinedClickable(onClick = click, onLongClick = onLongClick)
                                 .padding(horizontal = 9.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -880,6 +1051,12 @@ fun Ui.RoomScreen(id: String, showIntro: Boolean = false) {
                     MiniAction(shortModel, Icons.Rounded.Settings) { sheet = "切换模型" }
                     MiniAction("对话设置", Icons.Rounded.Tune) { sheet = "控制面板" }
                     MiniAction(
+                        if (activeDirectives.isNotEmpty()) "选择指令·${activeDirectives.size}" else "选择指令",
+                        Icons.Rounded.Bolt,
+                        active = activeDirectives.isNotEmpty(),
+                    ) { sheet = "选择指令" }
+                    MiniAction("总结剧情", Icons.Rounded.Summarize) { sheet = "记忆管理面板" }
+                    MiniAction(
                         if (effectiveAutoOptions) "自动选项·开" else "自动选项·关",
                         Icons.Rounded.Checklist,
                         active = effectiveAutoOptions,
@@ -895,9 +1072,8 @@ fun Ui.RoomScreen(id: String, showIntro: Boolean = false) {
                     MiniAction("生成选项", Icons.Rounded.AutoAwesome) {
                         run(Request(id, Task.HINTS))
                     }
-                    MiniAction("总结剧情", Icons.Rounded.Summarize) { sheet = "记忆与变量" }
-                    MiniAction("扩展", Icons.Rounded.Extension) { go(Extensions) }
                     MiniAction("新开局", Icons.Rounded.AddComment) { go(CharacterDetail(card.id)) }
+                    MiniAction("扩展", Icons.Rounded.Extension) { go(Extensions) }
                     l.replies
                         .sortedBy { it.order }
                         .forEach { q ->
@@ -1125,11 +1301,93 @@ fun Ui.RoomScreen(id: String, showIntro: Boolean = false) {
                         inspect = null
                         sheet = it
                     }
-                "记忆与变量" ->
+                "记忆与变量",
+                "记忆管理面板" ->
                     Memories(chat) {
                         sheet = ""
                         run(Request(id, Task.SUMMARIZE))
                     }
+                "选择指令" -> {
+                    Caption("内置约束指令（打开开关后每轮自动在深度 @0 注入，不污染聊天记录）")
+                    BuiltinDirectives.all.forEach { d ->
+                        val enabled = d.id in activeDirectives
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (enabled) ink.primary.copy(alpha = 0.14f) else ink.surface)
+                                .border(
+                                    0.6.dp,
+                                    if (enabled) ink.primary else ink.stroke,
+                                    RoundedCornerShape(12.dp),
+                                )
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(d.label, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = ink.text)
+                                Text(
+                                    d.content.replace("\n", " "),
+                                    fontSize = 11.sp,
+                                    color = ink.muted,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Text(
+                                "填入",
+                                Modifier.clip(CircleShape)
+                                    .background(ink.pill)
+                                    .clickable {
+                                        draft = if (draft.isBlank()) d.content else "$draft\n${d.content}"
+                                        sheet = ""
+                                        toast("已填入「${d.label}」")
+                                    }
+                                    .padding(horizontal = 9.dp, vertical = 5.dp),
+                                fontSize = 11.sp,
+                                color = ink.text,
+                            )
+                            Switch(enabled, { nextOn ->
+                                val nextSet = if (nextOn) activeDirectives + d.id else activeDirectives - d.id
+                                val nextVal = nextSet.joinToString(",")
+                                act {
+                                    repo.update {
+                                        if (nextVal.isEmpty())
+                                            copy(
+                                                variables =
+                                                    variables.filterNot {
+                                                        it.chatId == id && it.key == BuiltinDirectives.VAR_KEY
+                                                    }
+                                            )
+                                        else put(ChatVariable(id, BuiltinDirectives.VAR_KEY, nextVal))
+                                    }
+                                }
+                            })
+                        }
+                    }
+                    if (l.replies.isNotEmpty()) {
+                        Caption("我的快捷指令")
+                        l.replies.sortedBy { it.order }.forEach { q ->
+                            Item(q.label, q.promptText) {
+                                val macros = PromptPipeline.macros(l.input(chat))
+                                val text = macros.expand(q.promptText)
+                                act {
+                                    repo.update {
+                                        macros.variables.entries.fold(this) { acc, (k, v) ->
+                                            acc.put(ChatVariable(id, k, v))
+                                        }
+                                    }
+                                    sheet = ""
+                                    if (q.autoSend) send(text) else draft += text
+                                }
+                            }
+                        }
+                    }
+                    Chip("管理快捷指令") {
+                        sheet = ""
+                        go(QuickReplies)
+                    }
+                }
                 "剧情分支" -> Branches(chat) { sheet = "" }
                 "Prompt 透视镜" -> Inspection(chat, inspect ?: live.prompt?.takeIf { live.running })
                 "界面美化" ->

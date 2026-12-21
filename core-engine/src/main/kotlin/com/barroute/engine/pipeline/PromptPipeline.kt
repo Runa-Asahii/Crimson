@@ -53,6 +53,12 @@ data class PromptAssemblyInput(
     val memories: List<String> = emptyList(),
     val autoOptionsEnabled: Boolean? = null,
     val autoOptionsCount: Int = 3,
+    val autoOptionsStyle: String = "balanced",
+    val autoOptionsCustomPrompt: String = "",
+    val autoOptionsMaxChars: Int = 14,
+    val autoOptionsDirectiveIds: List<String> = emptyList(),
+    val quickReplies: List<com.barroute.engine.model.QuickReply> = emptyList(),
+    val extraPresets: List<PromptPreset> = emptyList(),
     val summarizeConfig: SummarizeConfig = SummarizeConfig(enabled = false),
     val vectorConfig: VectorStorageConfig = VectorStorageConfig(enabled = false),
     val extensionInjections: List<ExtensionPromptInjection> = emptyList(),
@@ -266,6 +272,19 @@ object PromptPipeline {
             }
         }
         i.memories.forEach { pieces += Piece("钉选记忆", LlmMessage(SYSTEM, it)) }
+        // 内置写作约束快捷开关（按对话变量存储，自动隐藏，深度 @0 注入）
+        i.variables[com.barroute.engine.model.BuiltinDirectives.VAR_KEY]
+            ?.split(',')
+            ?.map { it.trim() }
+            ?.filter { it.isNotEmpty() }
+            ?.toSet()
+            ?.let { activeIds ->
+                com.barroute.engine.model.BuiltinDirectives.all
+                    .filter { it.id in activeIds }
+                    .forEach { d ->
+                        at(0, Piece("内置约束 · ${d.label}", LlmMessage(SYSTEM, d.content)))
+                    }
+            }
         lorePieces(LorePosition.AT_DEPTH).forEach { at(it.depth, it) }
         if (c.depthPrompt.isNotBlank())
             at(
@@ -286,6 +305,7 @@ object PromptPipeline {
         lorePieces(LorePosition.AFTER_AN).forEach { at(chat.authorNoteDepth, it) }
         var postCharFlushed = false
         var historyIndex: Int? = null
+        val emittedContents = mutableSetOf<String>()
         for (b in i.preset.blocks.filter { it.enabled }) {
             fun override(s: String) =
                 if (s.isBlank() || b.forbidOverrides) b.content
@@ -327,9 +347,35 @@ object PromptPipeline {
                     }
                     else -> b.content
                 }
+            val trimmed = content.trim()
+            if (trimmed.isNotEmpty()) emittedContents += trimmed
             val p = Piece(b.name, LlmMessage(b.role, content))
             if (b.injectionPosition == InjectionPosition.IN_CHAT_DEPTH) at(b.injectionDepth, p)
             else pieces += p
+        }
+        val extraPresetId = i.variables[com.barroute.engine.model.BuiltinDirectives.EXTRA_PRESET_KEY]?.trim().orEmpty()
+        if (extraPresetId.isNotEmpty() && extraPresetId != i.preset.id) {
+            val extra = i.extraPresets.firstOrNull { it.id == extraPresetId }
+            val slotMarkers = setOf(
+                CHAT_HISTORY,
+                WORLD_INFO_BEFORE,
+                WORLD_INFO_AFTER,
+                CHAR_DESCRIPTION,
+                CHAR_PERSONALITY,
+                SCENARIO,
+                PERSONA,
+                DIALOGUE_EXAMPLES,
+            )
+            extra?.blocks
+                ?.filter { it.enabled && it.marker !in slotMarkers && it.content.isNotBlank() }
+                ?.forEach { b ->
+                    val trimmed = b.content.trim()
+                    if (emittedContents.add(trimmed)) {
+                        val p = Piece("叠加预设 · ${extra.name} · ${b.name}", LlmMessage(b.role, b.content))
+                        if (b.injectionPosition == InjectionPosition.IN_CHAT_DEPTH) at(b.injectionDepth, p)
+                        else pieces += p
+                    }
+                }
         }
         if (!postCharFlushed) pieces += postCharExtensions
         if (historyIndex != null) {
@@ -368,14 +414,19 @@ object PromptPipeline {
         }
         val wantOptions = i.autoOptionsEnabled ?: g.enableOptionsHintInjection
         if (wantOptions) {
-            val count = i.autoOptionsCount.coerceIn(2, 5)
-            val example = (1..count).joinToString("|") { "选项$it" }
             pieces +=
                 Piece(
                     "灵感选项",
                     LlmMessage(
                         SYSTEM,
-                        "在回复的最后另起一行附上 $count 个简短的下一步行动选项（贴合当前剧情、每项不超过 14 字），严格使用格式：<options>$example</options>。",
+                        com.barroute.engine.model.OptionsPromptPresets.buildInstruction(
+                            count = i.autoOptionsCount,
+                            styleId = i.autoOptionsStyle,
+                            customPrompt = i.autoOptionsCustomPrompt,
+                            maxChars = i.autoOptionsMaxChars,
+                            directiveIds = i.autoOptionsDirectiveIds,
+                            quickReplies = i.quickReplies,
+                        ),
                     ),
                 )
         }

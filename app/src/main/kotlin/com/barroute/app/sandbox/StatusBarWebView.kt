@@ -68,6 +68,14 @@ import kotlinx.serialization.json.put
 private const val VIRTUAL_HOST = "barroute.local"
 private const val VIRTUAL_ORIGIN = "https://$VIRTUAL_HOST/"
 
+private val measuredHeightCache: MutableMap<String, Int> =
+    java.util.Collections.synchronizedMap(
+        object : LinkedHashMap<String, Int>(64, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Int>?): Boolean =
+                size > 128
+        }
+    )
+
 private val skipContainerTagNames =
     setOf("script", "style", "title", "textarea", "xmp", "noscript", "iframe", "template", "svg", "math")
 private val rawSkipTagNames =
@@ -609,13 +617,15 @@ fun Ui.StatusBarWebView(
     onSlash: ((String) -> String)? = null,
 ) {
     val color = ink.text.toArgb().and(0xffffff).toString(16).padStart(6, '0')
-    var height by remember(html) {
+    val heightCacheKey = remember(chatId, html) { "${chatId.orEmpty()}:${html.hashCode()}:${html.length}" }
+    var height by remember(heightCacheKey) {
         mutableIntStateOf(
-            when {
-                isInvisibleScriptOnly -> 0
-                isHeavy -> 240
-                else -> 52
-            }
+            measuredHeightCache[heightCacheKey]
+                ?: when {
+                    isInvisibleScriptOnly -> 0
+                    isHeavy -> 240
+                    else -> 52
+                }
         )
     }
     var blockedHost by remember(html, pref.allowFrontendExternalCdn) { mutableStateOf<String?>(null) }
@@ -642,6 +652,31 @@ fun Ui.StatusBarWebView(
         }
 
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (!isInvisibleScriptOnly && (isHeavy || height > 380)) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 2.dp),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    Modifier.clip(CircleShape)
+                        .background(Color(0xAA17181A))
+                        .border(0.6.dp, Color(0x40FFFFFF), CircleShape)
+                        .clickable { fullScreen = true }
+                        .padding(horizontal = 9.dp, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(
+                        Icons.Rounded.OpenInFull,
+                        "全屏交互",
+                        Modifier.size(11.dp),
+                        tint = Color(0xFFEAECEF),
+                    )
+                    Text("全屏视图", fontSize = 10.sp, color = Color(0xFFEAECEF))
+                }
+            }
+        }
         Box(Modifier.fillMaxWidth()) {
             val viewHeight =
                 if (isInvisibleScriptOnly && height <= 4) 0.dp
@@ -654,33 +689,16 @@ fun Ui.StatusBarWebView(
                 userName = userName,
                 allowCdn = allowCdn,
                 modifier = Modifier.fillMaxWidth().height(viewHeight),
-                onHeight = { height = it },
+                onHeight = { next ->
+                    measuredHeightCache[heightCacheKey] = next
+                    height = next
+                },
                 onBlockedExternal = { host -> if (blockedHost == null) blockedHost = host },
                 input = input,
                 send = send,
                 onSlash = onSlash,
+                inlineAutoHeight = true,
             )
-            if (!isInvisibleScriptOnly && (isHeavy || height > 380)) {
-                Row(
-                    Modifier.align(Alignment.TopEnd)
-                        .padding(top = 4.dp, end = 4.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xAA17181A))
-                        .border(0.6.dp, Color(0x40FFFFFF), CircleShape)
-                        .clickable { fullScreen = true }
-                        .padding(horizontal = 8.dp, vertical = 3.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.dp),
-                ) {
-                    Icon(
-                        Icons.Rounded.OpenInFull,
-                        "全屏交互",
-                        Modifier.size(11.dp),
-                        tint = Color(0xFFEAECEF),
-                    )
-                    Text("全屏", fontSize = 10.sp, color = Color(0xFFEAECEF))
-                }
-            }
         }
         blockedHost?.let { host ->
             if (!allowCdn) {
@@ -834,6 +852,7 @@ private fun Ui.EmbeddedFrontendWebView(
     input: ((String) -> Unit)?,
     send: ((String) -> Unit)?,
     onSlash: ((String) -> String)?,
+    inlineAutoHeight: Boolean = false,
 ) {
     val setInput by rememberUpdatedState(input)
     val submit by rememberUpdatedState(send)
@@ -863,6 +882,10 @@ private fun Ui.EmbeddedFrontendWebView(
                         false
                     }
                     setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                    if (inlineAutoHeight) {
+                        isVerticalScrollBarEnabled = false
+                        overScrollMode = android.view.View.OVER_SCROLL_NEVER
+                    }
                     settings.apply {
                         allowFileAccess = false
                         allowContentAccess = false
@@ -1072,11 +1095,11 @@ private fun Ui.EmbeddedFrontendWebView(
             },
             onRelease = {
                 mainHandler.removeCallbacksAndMessages(null)
-                it.removeJavascriptInterface("BarRoute")
                 it.stopLoading()
+                it.removeJavascriptInterface("BarRoute")
                 bridgeHolder[0]?.destroy()
                 bridgeHolder[0] = null
-                it.loadUrl("about:blank")
+                (it.parent as? android.view.ViewGroup)?.removeView(it)
                 it.destroy()
             },
         )

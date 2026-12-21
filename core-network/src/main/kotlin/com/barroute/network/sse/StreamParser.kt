@@ -144,11 +144,17 @@ object SseParser {
             val (line, consumed) = readBoundedLine(source, remaining)
             totalBytes += consumed
             if (line == null || line.isBlank()) {
-                if (data.isNotEmpty()) {
+                if (data.isNotEmpty() && braceDepth == 0) {
                     yield(data.joinToString("\n"))
                     resetFrame()
                 }
-                if (line == null) break
+                if (line == null) {
+                    if (data.isNotEmpty()) {
+                        yield(data.joinToString("\n"))
+                        resetFrame()
+                    }
+                    break
+                }
             } else if (line.startsWith(":")) {
                 // SSE 注释/心跳行
                 continue
@@ -172,8 +178,21 @@ object SseParser {
                     dataChars += payload.length
                     advanceJsonDepth(payload)
                 }
-            } else if (line.trimStart().startsWith("{")) {
-                yield(line)
+            } else if ((data.isNotEmpty() && braceDepth > 0) || line.trimStart().startsWith("{")) {
+                // 兼容代理忽略 stream=true 直接返回多行美化 JSON 的情况
+                if (data.isNotEmpty() && braceDepth == 0) {
+                    yield(data.joinToString("\n"))
+                    resetFrame()
+                }
+                if (dataChars + line.length <= MAX_FRAME_CHARS) {
+                    data += line
+                    dataChars += line.length
+                    advanceJsonDepth(line)
+                    if (braceDepth == 0) {
+                        yield(data.joinToString("\n"))
+                        resetFrame()
+                    }
+                }
             }
         }
     }

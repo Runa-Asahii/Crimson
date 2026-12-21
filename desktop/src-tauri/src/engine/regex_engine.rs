@@ -116,12 +116,19 @@ pub fn run(d:&V,card:&V,placement:&str,raw:&str,depth:i64,prompt:bool,m:&mut Mac
 pub fn split(raw:&str)->V{
  let mut options:Vec<String>=vec![];let mut draws=vec![];let prefix=re(r"^\s*(?:[-*•·]|[\(（]?(?:\d+|[a-zA-Z])[\)）.、:：\-])\s*");
  let no_think=re(r"(?is)<think\b[^>]*>.*?</think\s*>").replace_all(raw,"");
- let text=re(r"(?is)<options\b[^>]*>(.*?)</options>").replace_all(&no_think,|c:&regex::Captures|{
+ let text=re(r"(?is)<options\b[^>]*>(.*?)</options\s*>").replace_all(&no_think,|c:&regex::Captures|{
   for p in c[1].split(['|','\n']).map(|p|prefix.replace(p,"").trim().to_owned()).filter(|p|!p.is_empty()){
    if !options.contains(&p){options.push(p);}
   }
   ""
  });
+ let text=re(r"(?is)<options\b[^>]*>(.*)$").replace_all(&text,|c:&regex::Captures|{
+  for p in c[1].split(['|','\n']).map(|p|prefix.replace(p,"").trim().to_owned()).filter(|p|!p.is_empty()){
+   if !options.contains(&p){options.push(p);}
+  }
+  ""
+ });
+ let text=re(r"(?is)</?options\b[^>]*>").replace_all(&text,"");
  let text=re(r"(?is)<draw\b[^>]*>(.*?)</draw>").replace_all(&text,|c:&regex::Captures|{draws.push(c[1].trim().to_string());""});
  json!({"text":text.trim(),"options":options,"draws":draws})
 }

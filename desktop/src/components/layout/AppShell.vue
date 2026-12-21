@@ -28,13 +28,14 @@ async function importTo(id:string){const files=l.pending;l.pending=[];const chat
 <div class="grow"/><router-link to="/appearance" title="界面美化"><Palette/></router-link>
 <button v-if="chat" @click="l.collapsed=!l.collapsed" title="折叠或展开存档"><PanelLeftOpen v-if="l.collapsed"/><PanelLeftClose v-else/></button>
 </nav>
-<aside v-if="chat&&!l.collapsed" class="archives"><header><h2>故事存档</h2><router-link to="/cards" class="link">新对话 ＋</router-link></header><input placeholder="搜索标题或角色" v-model="filter">
+<aside v-if="chat&&!l.collapsed" class="archives"><header><h2>故事存档</h2><router-link to="/cards" class="link">新对话 ＋</router-link></header><input class="archives-search" placeholder="搜索标题或角色" v-model="filter">
 <div v-for="(items,key) in groups" :key="key"><h5>{{key}}</h5>
 <router-link v-for="c in items" :key="c.id" :to="'/chat/'+c.id" class="item"><PortraitCover :row="l.get('cards',c.characterId)" mini/><div class="grow ellipsis"><b>{{c.title}}</b><small>{{date(c.updatedAt)}}</small></div></router-link></div>
-<p v-if="!rooms.length">从角色库开启第一段故事</p></aside>
+<div v-if="!rooms.length" class="archives-empty"><p>还没有故事存档</p><router-link to="/cards" class="link">从角色库开启第一段故事 →</router-link></div>
+<p v-else-if="!Object.keys(groups).length" class="archives-empty muted">没有匹配的存档</p></aside>
 <main><slot/></main>
 <Modal v-if="l.search" title="搜索角色与对话" @close="l.search=false"><input autofocus v-model="query" placeholder="输入名称或标题"><button v-for="x in results" :key="x.id" @click="l.search=false;router.push((x.characterId?'/chat/':'/card/')+x.id)">{{x.name||x.title}} · {{x.characterId?'存档':'角色'}}</button></Modal>
 <Modal v-if="l.pending.length" title="为导入的对话选择角色" @close="l.pending=[]"><button v-for="x in l.rows('cards').filter(c=>!c.deletedAt)" :key="x.id" @click="importTo(x.id)">{{x.name}}</button></Modal>
 <UpdateDialog v-if="updates.open" @close="updates.open=false"/>
 </div></template>
-<style scoped>.update-dot{background:#e5484d}</style>
+<style scoped>.update-dot{background:#e5484d}.archives-search{margin-bottom:6px}.archives-empty{margin-top:24px;padding:24px 14px;border:1px dashed var(--line);border-radius:14px;background:color-mix(in srgb,var(--surface) 55%,transparent);text-align:center;display:flex;flex-direction:column;align-items:center;gap:8px;color:var(--muted);font-size:13px}.archives-empty.muted{border:0;background:none}</style>

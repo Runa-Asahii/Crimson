@@ -251,4 +251,53 @@ class PromptPipelineTest {
         val imgAssembled = PromptPipeline.assemble(imageOnly)
         assertTrue(imgAssembled.messages.any { it.role == USER && it.imagePaths == listOf("/img.png") })
     }
+
+    @Test
+    fun customOptionsStyleAndStackedSecondaryPreset() {
+        val secondary =
+            PromptPreset(
+                "p2",
+                "文风叠加",
+                listOf(
+                    PromptBlock("m2", "主规则", content = "OVERLAY_STYLE_RULE", marker = MAIN),
+                    PromptBlock("d2", "重复", content = "P", marker = PromptBlockMarker.NONE),
+                    PromptBlock("s2", "槽位忽略", content = "SHOULD_NOT_SHOW", marker = CHAR_DESCRIPTION),
+                    PromptBlock(
+                        "dep2",
+                        "深度规则",
+                        content = "OVERLAY_DEPTH_RULE",
+                        injectionPosition = InjectionPosition.IN_CHAT_DEPTH,
+                        injectionDepth = 0,
+                    ),
+                ),
+                updatedAt = 0,
+            )
+        val out =
+            PromptPipeline.assemble(
+                input.copy(
+                    variables = mapOf(BuiltinDirectives.EXTRA_PRESET_KEY to "p2"),
+                    extraPresets = listOf(secondary),
+                    autoOptionsEnabled = true,
+                    autoOptionsCount = 4,
+                    autoOptionsStyle = "custom",
+                    autoOptionsCustomPrompt = "偏悬疑试探、突出细节线索",
+                    autoOptionsMaxChars = 28,
+                    autoOptionsDirectiveIds = listOf("builtin_anti_impersonate", "qr:r1"),
+                    quickReplies = listOf(QuickReply("r1", "简洁口语", "选项统一用口语短句")),
+                )
+            )
+        val joined = out.messages.joinToString("\n") { it.content }
+        assertTrue(joined.contains("OVERLAY_STYLE_RULE"))
+        assertTrue(joined.contains("OVERLAY_DEPTH_RULE"))
+        assertFalse(joined.contains("SHOULD_NOT_SHOW"))
+        assertEquals(1, out.messages.count { it.content == "P" })
+        assertTrue(joined.contains("每项不超过 28 字"))
+        assertTrue(joined.contains("偏悬疑试探、突出细节线索"))
+        assertTrue(joined.contains("严禁扮演我的角色"))
+        assertTrue(joined.contains("选项统一用口语短句"))
+        assertTrue(joined.contains("<options>选项1|选项2|选项3|选项4</options>"))
+        assertTrue(
+            out.inspection.blocks.any { it.source.startsWith("叠加预设 · 文风叠加") }
+        )
+    }
 }

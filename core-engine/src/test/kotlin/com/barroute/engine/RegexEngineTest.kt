@@ -43,6 +43,26 @@ class RegexEngineTest {
             "正文" to listOf("A", "B", "C"),
             RegexEngine.splitOptions("正文\n<options>A |B| C</options>"),
         )
+        assertEquals(
+            "正文" to emptyList<String>(),
+            RegexEngine.splitOptions("正文\n</Options>"),
+        )
+        assertEquals(
+            "正文" to listOf("甲", "乙"),
+            RegexEngine.splitOptions("正文\n<options type=\"act\">甲|乙"),
+        )
+        assertEquals(
+            "正文" to listOf("甲", "乙"),
+            RegexEngine.splitOptions("正文\n<Options>甲|乙</Options>\n</options>"),
+        )
+        assertEquals(
+            "正文",
+            RegexEngine.stripOrphanStatusTags("正文\n[/STATUS]"),
+        )
+        assertEquals(
+            "[STATUS]HP:100[/STATUS]",
+            RegexEngine.stripOrphanStatusTags("[STATUS]HP:100[/STATUS]"),
+        )
     }
 
     @Test

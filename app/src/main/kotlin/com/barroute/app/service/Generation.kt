@@ -85,6 +85,7 @@ data class Live(
     val hints: List<String> = emptyList(),
     val suggestion: String? = null,
     val prompt: PromptInspectionSnapshot? = null,
+    val croppedHistoryCount: Int = 0,
 )
 
 suspend fun Repository.generate(
@@ -116,7 +117,14 @@ suspend fun Repository.generate(
             }
         }
     if (dirty && delta != null) delta.invoke(body.toString(), thoughts.toString())
-    if (body.isBlank()) throw ProviderException(AppError.InvalidFormat("模型只返回了思考过程，请增加回复长度。"))
+    if (body.isBlank()) {
+        throw ProviderException(
+            AppError.InvalidFormat(
+                if (thoughts.isNotBlank()) "模型只返回了思考过程，请增加回复长度。"
+                else "模型返回了空正文，请重试或检查模型配置。"
+            )
+        )
+    }
     return body.toString() to thoughts.toString()
 }
 
@@ -323,6 +331,10 @@ constructor(
                 chain,
                 autoOptionsGlobal = prefsSnapshot.autoOptionsEnabled,
                 autoOptionsCount = prefsSnapshot.autoOptionsCount,
+                autoOptionsStyle = prefsSnapshot.autoOptionsStyle,
+                autoOptionsCustomPrompt = prefsSnapshot.autoOptionsCustomPrompt,
+                autoOptionsMaxChars = prefsSnapshot.autoOptionsMaxChars,
+                autoOptionsDirectiveIds = prefsSnapshot.autoOptionsDirectiveIds,
                 summarizeConfig = prefsSnapshot.summarizeConfig,
                 vectorConfig = prefsSnapshot.vectorConfig,
                 extensionInjections = extensionHost.injections.value.values.toList(),
@@ -331,11 +343,16 @@ constructor(
             when (r.task) {
                 Task.POLISH -> "润色扩写下面这段输入，保持原意和人称，只返回可直接发送的正文。\n" + r.text
                 Task.IMPERSONATE -> "以${input.persona.name}的身份回复上文，只输出该角色可以直接发送的下一句。"
-                Task.HINTS -> {
-                    val count = prefsSnapshot.autoOptionsCount.coerceIn(2, 5)
-                    val ex = (1..count).joinToString("|") { "选项$it" }
-                    "为${input.persona.name}列出 $count 种简短的下一步行动（每项不超过14字），严格按 <options>$ex</options> 输出。"
-                }
+                Task.HINTS ->
+                    com.barroute.engine.model.OptionsPromptPresets.buildHintsInstruction(
+                        personaName = input.persona.name,
+                        count = prefsSnapshot.autoOptionsCount,
+                        styleId = prefsSnapshot.autoOptionsStyle,
+                        customPrompt = prefsSnapshot.autoOptionsCustomPrompt,
+                        maxChars = prefsSnapshot.autoOptionsMaxChars,
+                        directiveIds = prefsSnapshot.autoOptionsDirectiveIds,
+                        quickReplies = l.replies,
+                    )
                 Task.CONTINUE -> "紧接最后一句续写，只写新增内容。"
                 else -> ""
             }
@@ -375,22 +392,45 @@ constructor(
                         payloadStr.take(65_536) + "\n…[已截断以节省本地存储]"
                     else payloadStr
             )
-        live.value = live.value.copy(prompt = inspection)
+        val croppedCount = assembled.inspection.blocks.count { it.cropped }
+        live.value = live.value.copy(prompt = inspection, croppedHistoryCount = croppedCount)
         var last = 0L
         var thoughtMs: Long? = null
         var cancelled = false
         val output: Pair<String, String> =
             try {
-                repo.generate(profile, assembled, adjusted.generationSettings) { body, thought ->
-                    val t = now()
-                    if (thought.isNotBlank() && (body.isEmpty() || thoughtMs == null)) {
-                        thoughtMs = t - start
+                try {
+                    repo.generate(profile, assembled, adjusted.generationSettings) { body, thought ->
+                        val t = now()
+                        if (thought.isNotBlank() && (body.isEmpty() || thoughtMs == null)) {
+                            thoughtMs = t - start
+                        }
+                        live.update { it.copy(content = body, reasoning = thought) }
+                        if (t - last > 700) {
+                            notice(body.length)
+                            last = t
+                        }
                     }
-                    live.update { it.copy(content = body, reasoning = thought) }
-                    if (t - last > 700) {
-                        notice(body.length)
-                        last = t
-                    }
+                } catch (e: ProviderException) {
+                    // 仅在尚未收到任何正文或思考 token 且属于瞬时断流时自动重试 1 次
+                    if (
+                        e.error is AppError.StreamInterrupted &&
+                            live.value.content.isEmpty() &&
+                            live.value.reasoning.isEmpty()
+                    ) {
+                        kotlinx.coroutines.delay(800)
+                        repo.generate(profile, assembled, adjusted.generationSettings) { body, thought ->
+                            val t = now()
+                            if (thought.isNotBlank() && (body.isEmpty() || thoughtMs == null)) {
+                                thoughtMs = t - start
+                            }
+                            live.update { it.copy(content = body, reasoning = thought) }
+                            if (t - last > 700) {
+                                notice(body.length)
+                                last = t
+                            }
+                        }
+                    } else throw e
                 }
             } catch (e: CancellationException) {
                 val isChatReply = r.task == Task.SEND || r.task == Task.RETRY || r.task == Task.CONTINUE
@@ -507,26 +547,53 @@ constructor(
         val lib = repo.current
         val chat = lib.chats.firstOrNull { it.id == chatId } ?: return
         val profile =
-            lib.profile(chat) ?: throw ProviderException(AppError.InvalidFormat("请先配置模型以生成剧情总结"))
+            cfg.profileId
+                .takeIf { it.isNotBlank() }
+                ?.let { pid -> lib.profiles.firstOrNull { it.id == pid } }
+                ?: lib.profile(chat)
+                ?: throw ProviderException(AppError.InvalidFormat("请先配置模型以生成剧情总结"))
         val chain = lib.chain(chat).filterNot { it.isHidden || it.deletedAt != null }
         if (chain.isEmpty()) return
         val transcript =
             chain.takeLast(40).joinToString("\n") { m ->
-                "${m.speakerName}: ${RegexEngine.splitOptions(m.content).first.take(400)}"
+                "${m.speakerName}: ${RegexEngine.stripOrphanStatusTags(RegexEngine.splitOptions(m.content).first).take(400)}"
             }
         val prevPart =
             if (chat.summaryText.isNotBlank()) "已有前情总结：\n${chat.summaryText}\n\n最新剧情记录：\n"
             else "剧情记录：\n"
+        val effectiveTemplate =
+            com.barroute.engine.model.SummaryPromptPresets.resolve(
+                cfg.promptPresetId,
+                cfg.promptTemplate,
+            )
         val prompt =
             prevPart +
                 transcript +
                 "\n\n" +
-                cfg.promptTemplate.replace("{{max}}", cfg.maxSummaryChars.toString(), true)
+                effectiveTemplate.replace("{{max}}", cfg.maxSummaryChars.toString(), true)
         val summary = repo.ask(profile, prompt).trim()
         if (summary.isNotBlank()) {
             repo.update {
                 val ch = chats.firstOrNull { it.id == chatId && it.deletedAt == null } ?: return@update this
-                put(ch.copy(summaryText = summary, summaryUpToCount = chain.size, updatedAt = now()))
+                var next =
+                    if (ch.summaryText.isNotBlank())
+                        put(
+                            ChatVariable(
+                                chatId,
+                                com.barroute.engine.model.BuiltinDirectives.PREV_SUMMARY_KEY,
+                                ch.summaryText,
+                            )
+                        )
+                    else this
+                next =
+                    next.copy(
+                        variables =
+                            next.variables.filterNot {
+                                it.chatId == chatId &&
+                                    it.key == com.barroute.engine.model.BuiltinDirectives.SUM_DISMISSED_KEY
+                            }
+                    )
+                next.put(ch.copy(summaryText = summary, summaryUpToCount = chain.size, updatedAt = now()))
             }
         }
     }

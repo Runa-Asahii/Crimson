@@ -169,7 +169,7 @@ open class HttpProvider(override val type: ProviderType) : LlmProvider {
         body?.let { req.post(it.toString().toRequestBody(jsonMedia)) }
         return safeClient()
             .newBuilder()
-            .connectTimeout(p.connectTimeoutSec.coerceAtLeast(1).toLong(), SECONDS)
+            .connectTimeout(p.connectTimeoutSec.coerceAtLeast(15).toLong(), SECONDS)
             .readTimeout(readTimeoutSec.coerceAtLeast(1).toLong(), SECONDS)
             .build()
             .newCall(req.build())

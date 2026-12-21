@@ -791,11 +791,11 @@ fun Ui.StExtensionHostView(
             },
             onRelease = {
                 if (webViewRef === it) webViewRef = null
-                it.removeJavascriptInterface("BrExtHost")
                 it.stopLoading()
+                it.removeJavascriptInterface("BrExtHost")
                 bridgeHolder[0]?.destroy()
                 bridgeHolder[0] = null
-                it.loadUrl("about:blank")
+                (it.parent as? android.view.ViewGroup)?.removeView(it)
                 it.destroy()
             },
         )

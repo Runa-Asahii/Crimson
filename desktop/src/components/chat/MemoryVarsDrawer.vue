@@ -8,15 +8,17 @@ const id=computed(()=>props.chat.id)
 const summary=ref(props.chat.summaryText||''),docs=ref((props.chat.vectorExtraDocs||[]).join('\n')),memory=ref(''),varsErr=ref('')
 const dirtySummary=ref(false),dirtyDocs=ref(false),dirtyVars=ref(false)
 const ragQuery=ref(''),ragHits=ref<string[]>([])
-const serializeVars=()=>JSON.stringify(Object.fromEntries(l.rows('variables').filter(x=>x.chatId===id.value).map(x=>[x.key,x.value])),null,2)
+const isHiddenKey=(k:string)=>k.startsWith('__br_')
+const serializeVars=()=>JSON.stringify(Object.fromEntries(l.rows('variables').filter(x=>x.chatId===id.value&&!isHiddenKey(String(x.key||''))).map(x=>[x.key,x.value])),null,2)
 const vars=ref(serializeVars())
 watch(()=>props.chat.summaryText,v=>{if(!dirtySummary.value&&typeof v==='string')summary.value=v})
 watch(()=>props.chat.vectorExtraDocs,v=>{if(!dirtyDocs.value&&Array.isArray(v))docs.value=v.join('\n')})
-watch(()=>l.rows('variables').filter(x=>x.chatId===id.value).map(x=>x.key+'='+x.value).join('|'),()=>{if(!dirtyVars.value)vars.value=serializeVars()})
+watch(()=>l.rows('variables').filter(x=>x.chatId===id.value&&!isHiddenKey(String(x.key||''))).map(x=>x.key+'='+x.value).join('|'),()=>{if(!dirtyVars.value)vars.value=serializeVars()})
 async function save(){
  let obj:Row
  try{obj=JSON.parse(vars.value);if(!obj||typeof obj!=='object'||Array.isArray(obj))throw Error('需为 JSON 对象');varsErr.value=''}catch(e){varsErr.value='变量 JSON 格式有误：'+String(e);return}
- await l.exec('chat.vars',{id:id.value,vars:obj,replace:true})
+ const hidden=Object.fromEntries(l.rows('variables').filter(x=>x.chatId===id.value&&isHiddenKey(String(x.key||''))).map(x=>[x.key,x.value]))
+ await l.exec('chat.vars',{id:id.value,vars:{...hidden,...obj},replace:true})
  await l.save('chats',{...l.get('chats',id.value),summaryText:summary.value,vectorExtraDocs:docs.value.split('\n').filter(Boolean)})
  dirtySummary.value=false;dirtyDocs.value=false;dirtyVars.value=false
  toast('记忆与变量已保存')
